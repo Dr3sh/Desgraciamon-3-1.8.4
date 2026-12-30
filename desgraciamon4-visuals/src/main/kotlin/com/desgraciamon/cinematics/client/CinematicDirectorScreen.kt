@@ -32,6 +32,7 @@ class CinematicDirectorScreen(
     private lateinit var kfSoundBox: EditBox
     private lateinit var kfFadeBox: EditBox
     private lateinit var kfLookBox: EditBox
+    private lateinit var kfCmdBox: EditBox
 
     private var panelX = 0
     private var panelY = 0
@@ -41,7 +42,7 @@ class CinematicDirectorScreen(
     override fun init() {
         super.init()
         panelW = min(width - 20, 560)
-        panelH = min(height - 20, 340)
+        panelH = min(height - 20, 368)
         panelX = (width - panelW) / 2
         panelY = (height - panelH) / 2
 
@@ -182,12 +183,19 @@ class CinematicDirectorScreen(
             }
         }
 
+        kfCmdBox = makeBox(rightX, panelY + 198, 284, "") {
+            val kf = route.keyframes.getOrNull(selectedIdx) ?: return@makeBox
+            kf.commandTrigger = it.trim().ifEmpty { null }
+        }
+        kfCmdBox.setMaxLength(512)
+
         addRenderableWidget(kfDurBox)
         addRenderableWidget(kfSubBox)
         addRenderableWidget(kfAnimBox)
         addRenderableWidget(kfSoundBox)
         addRenderableWidget(kfFadeBox)
         addRenderableWidget(kfLookBox)
+        addRenderableWidget(kfCmdBox)
         loadKeyframeFields()
 
         // Bottom actions
@@ -228,6 +236,7 @@ class CinematicDirectorScreen(
             kf.hasLookAtPoint() -> "${kf.lookAtX} ${kf.lookAtY} ${kf.lookAtZ}"
             else -> ""
         }
+        kfCmdBox.value = kf?.commandTrigger ?: ""
     }
 
     private fun nextTransition(m: TransitionMode): TransitionMode {
@@ -256,9 +265,10 @@ class CinematicDirectorScreen(
         guiGraphics.drawString(font, "Sonido Trigger:", rightX + 148, panelY + 120, 0xFFA0AEC0.toInt(), false)
         guiGraphics.drawString(font, "Fade Color:", rightX, panelY + 154, 0xFFA0AEC0.toInt(), false)
         guiGraphics.drawString(font, "LookAt (x y z / jugador):", rightX + 148, panelY + 154, 0xFFA0AEC0.toInt(), false)
+        guiGraphics.drawString(font, "Comando Admin (;; para varios):", rightX, panelY + 188, 0xFFA0AEC0.toInt(), false)
 
         // Timeline bar
-        val tlY = panelY + 218
+        val tlY = panelY + 244
         val tlW = panelW - 24
         guiGraphics.drawString(font, "Línea de Tiempo (${String.format("%.1f", route.totalDurationSeconds())}s):", leftX, tlY - 12, 0xFFA0AEC0.toInt(), false)
         guiGraphics.fill(leftX, tlY, leftX + tlW, tlY + 28, 0xFF0B0E14.toInt())
@@ -277,7 +287,7 @@ class CinematicDirectorScreen(
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (super.mouseClicked(mouseX, mouseY, button)) return true
         val leftX = panelX + 12
-        val tlY = panelY + 218
+        val tlY = panelY + 244
         val tlW = panelW - 24
         if (route.keyframes.isNotEmpty() && mouseX in leftX.toDouble()..(leftX + tlW).toDouble() && mouseY in tlY.toDouble()..(tlY + 28).toDouble()) {
             val slotW = min(44, (tlW - 8) / route.keyframes.size)

@@ -37,6 +37,8 @@ class JoinMessagesMod : ModInitializer {
     private fun registerVanishIntegration() {
         val vanishEventsCls = runCatching { Class.forName("me.drex.vanish.api.VanishEvents") }.getOrNull() ?: return
         runCatching {
+            val afterVanishPhase = ResourceLocation.fromNamespaceAndPath("desgraciamon", "after_vanish")
+
             val vanishMsgField = vanishEventsCls.getField("VANISH_MESSAGE_EVENT")
             @Suppress("UNCHECKED_CAST")
             val vanishMsgEvent = vanishMsgField.get(null) as Event<Any>
@@ -49,7 +51,10 @@ class JoinMessagesMod : ModInitializer {
                     leaveMessage(args[0] as ServerPlayer)
                 } else null
             }
-            vanishMsgEvent.register(vanishProxy)
+            // VanishEvents.VANISH_MESSAGE_EVENT toma el resultado del último listener registrado;
+            // esta fase garantiza que Desgraciamon sobrescriba el mensaje por defecto de Vanish.
+            vanishMsgEvent.addPhaseOrdering(Event.DEFAULT_PHASE, afterVanishPhase)
+            vanishMsgEvent.register(afterVanishPhase, vanishProxy)
 
             val unVanishMsgField = vanishEventsCls.getField("UN_VANISH_MESSAGE_EVENT")
             @Suppress("UNCHECKED_CAST")
@@ -63,7 +68,8 @@ class JoinMessagesMod : ModInitializer {
                     joinMessage(args[0] as ServerPlayer)
                 } else null
             }
-            unVanishMsgEvent.register(unVanishProxy)
+            unVanishMsgEvent.addPhaseOrdering(Event.DEFAULT_PHASE, afterVanishPhase)
+            unVanishMsgEvent.register(afterVanishPhase, unVanishProxy)
             LOGGER.info("Integracion con Vanish activada para sincronizar mensajes de entrada/salida.")
         }.onFailure {
             LOGGER.warn("No se pudo registrar integracion con VanishEvents", it)
@@ -108,8 +114,35 @@ class JoinMessagesMod : ModInitializer {
 
             registerMethod.invoke(null, ResourceLocation.fromNamespaceAndPath("desgraciamon", "session_time"), proxy)
             LOGGER.info("Placeholder %desgraciamon:session_time% registrado en PlaceholderAPI.")
+
+            val vanishApiCls = runCatching { Class.forName("me.drex.vanish.api.VanishAPI") }.getOrNull()
+            val isVanishedMethod = vanishApiCls?.methods?.firstOrNull {
+                it.name == "isVanished" && it.parameterCount == 1
+            }
+            val onlineProxy = java.lang.reflect.Proxy.newProxyInstance(
+                handlerCls.classLoader,
+                arrayOf(handlerCls)
+            ) { _, method, args ->
+                if (method.name == "onPlaceholderRequest" && args != null && args.isNotEmpty()) {
+                    val ctx = args[0]
+                    val server = runCatching {
+                        ctx.javaClass.getMethod("server").invoke(ctx) as? net.minecraft.server.MinecraftServer
+                    }.getOrNull()
+                    val visibleCount = if (server != null) {
+                        server.playerList.players.count { p ->
+                            val vanished = if (isVanishedMethod != null) {
+                                runCatching { isVanishedMethod.invoke(null, p) as? Boolean ?: false }.getOrDefault(false)
+                            } else false
+                            !vanished
+                        }
+                    } else 0
+                    valueMethod.invoke(null, visibleCount.toString())
+                } else null
+            }
+            registerMethod.invoke(null, ResourceLocation.fromNamespaceAndPath("desgraciamon", "online"), onlineProxy)
+            LOGGER.info("Placeholder %desgraciamon:online% registrado en PlaceholderAPI (excluye vanisheados).")
         }.onFailure {
-            LOGGER.warn("No se pudo registrar %desgraciamon:session_time% en PlaceholderAPI", it)
+            LOGGER.warn("No se pudo registrar placeholders en PlaceholderAPI", it)
         }
     }
 

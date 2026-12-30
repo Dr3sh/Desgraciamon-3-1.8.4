@@ -1,6 +1,7 @@
 package com.desgraciamon.showdownarena
 
 import com.cobblemon.mod.common.api.Priority
+import com.cobblemon.mod.common.api.drop.DropTable
 import com.cobblemon.mod.common.api.events.CobblemonEvents
 import com.cobblemon.mod.common.entity.pokemon.PokemonEntity
 import net.fabricmc.api.ModInitializer
@@ -11,6 +12,28 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.TextColor
+
+object ShowdownXpGuard {
+    private val suppressPlayerXp: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
+
+    @JvmStatic
+    fun setSuppressed(suppressed: Boolean) {
+        suppressPlayerXp.set(suppressed)
+    }
+
+    @JvmStatic
+    fun isSuppressed(): Boolean = suppressPlayerXp.get() == true
+
+    @JvmStatic
+    fun isShowdownTempPokemon(entity: PokemonEntity?): Boolean {
+        if (entity == null) return false
+        if (entity.pokemon.persistentData.getBoolean(ArenaTeamFactory.SHOWDOWN_TEMP_NBT_KEY)) {
+            return true
+        }
+        val battleId = entity.battleId
+        return battleId != null && ShowdownArenaCommands.getBattleMeta(battleId) != null
+    }
+}
 
 class ShowdownArenaMod : ModInitializer {
     override fun onInitialize() {
@@ -53,21 +76,29 @@ class ShowdownArenaMod : ModInitializer {
 
         // Evitar "R para combatir", ataques o capturas sobre Pokémon temporales generados por Showdown
         ServerEntityEvents.ENTITY_LOAD.register { entity, _ ->
-            if (entity is PokemonEntity && entity.pokemon.persistentData.getBoolean(ArenaTeamFactory.SHOWDOWN_TEMP_NBT_KEY)) {
+            if (entity is PokemonEntity && ShowdownXpGuard.isShowdownTempPokemon(entity)) {
                 entity.entityData.set(PokemonEntity.UNBATTLEABLE, true)
                 entity.isInvulnerable = true
+                entity.drops = DropTable()
             }
         }
         CobblemonEvents.POKEMON_ENTITY_SPAWN.subscribe(Priority.HIGHEST) { event ->
             val entity = event.entity
-            if (entity.pokemon.persistentData.getBoolean(ArenaTeamFactory.SHOWDOWN_TEMP_NBT_KEY)) {
+            if (ShowdownXpGuard.isShowdownTempPokemon(entity)) {
                 entity.entityData.set(PokemonEntity.UNBATTLEABLE, true)
                 entity.isInvulnerable = true
+                entity.drops = DropTable()
             } else if (ArenaZoneManager.config.enabled) {
                 val zone = ArenaZoneManager.config.zone
                 if (zone != null && zone.contains(entity) && ArenaZoneManager.isCommonWildPokemon(entity)) {
                     event.cancel()
                 }
+            }
+        }
+        CobblemonEvents.LOOT_DROPPED.subscribe(Priority.HIGHEST) { event ->
+            val entity = event.entity as? PokemonEntity ?: return@subscribe
+            if (ShowdownXpGuard.isShowdownTempPokemon(entity)) {
+                event.cancel()
             }
         }
         CobblemonEvents.THROWN_POKEBALL_HIT.subscribe(Priority.HIGHEST) { event ->
@@ -80,6 +111,15 @@ class ShowdownArenaMod : ModInitializer {
                     actor.pokemonList.any { it.originalPokemon.persistentData.getBoolean(ArenaTeamFactory.SHOWDOWN_TEMP_NBT_KEY) }
                 }) {
                 event.cancel()
+            }
+        }
+        CobblemonEvents.BATTLE_VICTORY.subscribe(Priority.HIGHEST) { event ->
+            val isShowdown = ShowdownArenaCommands.getBattleMeta(event.battle.battleId) != null ||
+                event.battle.actors.any { actor ->
+                    actor.pokemonList.any { it.originalPokemon.persistentData.getBoolean(ArenaTeamFactory.SHOWDOWN_TEMP_NBT_KEY) }
+                }
+            if (isShowdown) {
+                ShowdownXpGuard.setSuppressed(true)
             }
         }
         CobblemonEvents.BATTLE_VICTORY.subscribe(Priority.NORMAL) { event ->
@@ -96,6 +136,9 @@ class ShowdownArenaMod : ModInitializer {
                 .append(Component.literal("ARENA").withStyle { it.withColor(arenaColor).withBold(true) })
                 .append(Component.literal(" $winners venció a $losers en un combate de ${meta.formatLabel}").withStyle { it.withColor(arenaColor).withBold(false) })
             server.playerList.broadcastSystemMessage(msg, false)
+        }
+        CobblemonEvents.BATTLE_VICTORY.subscribe(Priority.LOWEST) { _ ->
+            ShowdownXpGuard.setSuppressed(false)
         }
 
         ServerLifecycleEvents.SERVER_STARTING.register { server ->

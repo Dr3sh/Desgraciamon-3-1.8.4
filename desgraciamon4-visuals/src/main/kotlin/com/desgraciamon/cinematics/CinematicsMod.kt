@@ -67,7 +67,9 @@ class CinematicsMod : ModInitializer {
         }
 
         ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register { player, _, _ ->
-            CinematicServerManager.onPlayerDeathOrDimensionChange(player.server, player, "dimension_change")
+            if (!CinematicServerManager.isTeleportingInternally(player.uuid)) {
+                CinematicServerManager.onPlayerDeathOrDimensionChange(player.server, player, "dimension_change")
+            }
         }
 
         ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->

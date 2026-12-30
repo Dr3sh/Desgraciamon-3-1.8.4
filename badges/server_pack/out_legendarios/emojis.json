@@ -1,0 +1,21 @@
+{
+  "first_legendary": "\\uE000",
+  "legendario_shiny": "\\uE001",
+  "trio_aves_kanto": "\\uE002",
+  "trio_perros_johto": "\\uE003",
+  "duo_torre_johto": "\\uE004",
+  "trio_clima_hoenn": "\\uE005",
+  "trio_regis": "\\uE006",
+  "duo_eon_hoenn": "\\uE007",
+  "trio_lago_sinnoh": "\\uE008",
+  "trio_creacion_sinnoh": "\\uE009",
+  "trio_tao_teselia": "\\uE00A",
+  "trio_espadas_teselia": "\\uE00B",
+  "trio_nubes_teselia": "\\uE00C",
+  "trio_aura_kalos": "\\uE00D",
+  "trio_luz_alola": "\\uE00E",
+  "guardianes_tapu": "\\uE00F",
+  "heroes_galar": "\\uE010",
+  "tesoros_ruina_paldea": "\\uE011",
+  "paradoja_paldea": "\\uE012"
+}

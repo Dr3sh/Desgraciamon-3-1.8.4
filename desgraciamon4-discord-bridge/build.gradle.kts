@@ -28,8 +28,8 @@ dependencies {
     modImplementation("net.fabricmc.fabric-api:fabric-api:0.116.6+1.21.1")
     modImplementation("net.fabricmc:fabric-language-kotlin:1.13.6+kotlin.2.2.20")
     modCompileOnly("maven.modrinth:cobblemon:PdOzYHKU")
-    implementation("net.dv8tion:JDA:5.2.2")
-    add("shade", "net.dv8tion:JDA:5.2.2")
+    implementation("net.dv8tion:JDA:6.7.0")
+    add("shade", "net.dv8tion:JDA:6.7.0")
 }
 
 tasks.processResources {

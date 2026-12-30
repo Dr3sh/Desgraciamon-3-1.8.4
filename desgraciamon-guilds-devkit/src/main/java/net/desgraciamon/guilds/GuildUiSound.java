@@ -18,19 +18,28 @@ final class GuildUiSound {
    }
 
    static void play() {
+      int vol = GuildClientConfig.getUiSoundVolume();
+      if (vol <= 0) {
+         return;
+      }
+      int mciVolume = vol * 10;
       if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
-         try {
-            Path file = audioFile();
-            Class<?> nativeLibraryType = Class.forName("com.sun.jna.NativeLibrary");
-            Object library = nativeLibraryType.getMethod("getInstance", String.class).invoke(null, "winmm");
-            Object function = nativeLibraryType.getMethod("getFunction", String.class).invoke(library, "mciSendStringA");
-            Method invokeInt = function.getClass().getMethod("invokeInt", Object[].class);
-            send(invokeInt, function, "close DesgraciamonGuildUi");
-            send(invokeInt, function, "open \"" + file + "\" type MPEGVideo alias DesgraciamonGuildUi");
-            send(invokeInt, function, "setaudio DesgraciamonGuildUi volume to 500");
-            send(invokeInt, function, "play DesgraciamonGuildUi");
-         } catch (IOException | LinkageError | ReflectiveOperationException var5) {
-         }
+         Thread t = new Thread(() -> {
+            try {
+               Path file = audioFile();
+               Class<?> nativeLibraryType = Class.forName("com.sun.jna.NativeLibrary");
+               Object library = nativeLibraryType.getMethod("getInstance", String.class).invoke(null, "winmm");
+               Object function = nativeLibraryType.getMethod("getFunction", String.class).invoke(library, "mciSendStringA");
+               Method invokeInt = function.getClass().getMethod("invokeInt", Object[].class);
+               send(invokeInt, function, "close DesgraciamonGuildUi");
+               send(invokeInt, function, "open \"" + file + "\" type MPEGVideo alias DesgraciamonGuildUi");
+               send(invokeInt, function, "setaudio DesgraciamonGuildUi volume to " + mciVolume);
+               send(invokeInt, function, "play DesgraciamonGuildUi");
+            } catch (IOException | LinkageError | ReflectiveOperationException var5) {
+            }
+         }, "Desgraciamon-Guild-Sound");
+         t.setDaemon(true);
+         t.start();
       }
    }
 

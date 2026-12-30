@@ -34,6 +34,7 @@ final class GuildPCManager {
    private final GuildStorage storage;
    private final Map<String, PCStore> stores = new HashMap<>();
    private final Map<String, Map<String, String>> contents = new HashMap<>();
+   private final Map<String, Map<String, String>> chatNames = new HashMap<>();
    private final Map<String, String> serializedStores = new HashMap<>();
    private final Map<String, UUID> lastActors = new HashMap<>();
    private final Set<String> dirtyGuilds = new HashSet<>();
@@ -52,6 +53,7 @@ final class GuildPCManager {
       if (guild != null && !guild.disbanded) {
          PCStore store = this.stores.computeIfAbsent(guild.guildId, ignored -> this.loadStore(guild));
          this.contents.computeIfAbsent(guild.guildId, ignored -> snapshot(store));
+         this.chatNames.computeIfAbsent(guild.guildId, ignored -> snapshotChatNames(store));
          this.serializedStores.putIfAbsent(guild.guildId, guild.storedPokemon == null ? "{}" : guild.storedPokemon.toString());
          this.lastActors.put(guild.guildId, player.getUUID());
          PCLinkManager.INSTANCE.addLink(player.getUUID(), store, candidate -> {
@@ -72,6 +74,7 @@ final class GuildPCManager {
       if (guild != null && !guild.disbanded) {
          PCStore store = this.stores.computeIfAbsent(guild.guildId, ignored -> this.loadStore(guild));
          this.contents.computeIfAbsent(guild.guildId, ignored -> snapshot(store));
+         this.chatNames.computeIfAbsent(guild.guildId, ignored -> snapshotChatNames(store));
          this.serializedStores.putIfAbsent(guild.guildId, guild.storedPokemon == null ? "{}" : guild.storedPokemon.toString());
          return store;
       } else {
@@ -203,15 +206,18 @@ final class GuildPCManager {
          GuildStorage.Guild guild = this.storage.getGuild(guildId);
          if (guild != null && store != null) {
             Map<String, String> previous = this.contents.computeIfAbsent(guildId, ignored -> snapshot(store));
+            Map<String, String> prevNames = this.chatNames.computeIfAbsent(guildId, ignored -> snapshotChatNames(store));
             Map<String, String> current = snapshot(store);
+            Map<String, String> currNames = snapshotChatNames(store);
             String serialized = store.saveToJSON(new JsonObject(), this.server.registryAccess()).toString();
             boolean changed = !serialized.equals(this.serializedStores.get(guildId));
             if (!changed) {
                this.dirtyGuilds.remove(guildId);
             } else {
-               this.recordPokemonChanges(guild, previous, current);
+               this.recordPokemonChanges(guild, previous, current, prevNames, currNames);
                guild.storedPokemon = store.saveToJSON(new JsonObject(), this.server.registryAccess());
                this.contents.put(guildId, current);
+               this.chatNames.put(guildId, currNames);
                this.serializedStores.put(guildId, serialized);
                this.storage.save();
                GuildNetwork.syncAll(this.server);
@@ -234,9 +240,26 @@ final class GuildPCManager {
       this.storage.save();
    }
 
+   JsonObject serializeGuildPC(GuildStorage.Guild guild) {
+      if (guild == null) {
+         return null;
+      }
+      PCStore store = this.stores.get(guild.guildId);
+      if (store != null) {
+         return store.saveToJSON(new JsonObject(), this.server.registryAccess());
+      }
+      return guild.storedPokemon == null ? null : guild.storedPokemon.deepCopy();
+   }
+
    void noteActor(ServerPlayer player) {
       String guildId = this.storage.index().playerGuilds.get(player.getUUID().toString());
       if (guildId != null && this.stores.get(guildId) == PCLinkManager.INSTANCE.getPC(player)) {
+         this.lastActors.put(guildId, player.getUUID());
+      }
+   }
+
+   void noteActor(String guildId, ServerPlayer player) {
+      if (guildId != null && player != null) {
          this.lastActors.put(guildId, player.getUUID());
       }
    }
@@ -337,7 +360,13 @@ final class GuildPCManager {
       }
    }
 
-   private void recordPokemonChanges(GuildStorage.Guild guild, Map<String, String> previous, Map<String, String> current) {
+   private void recordPokemonChanges(
+      GuildStorage.Guild guild,
+      Map<String, String> previous,
+      Map<String, String> current,
+      Map<String, String> prevNames,
+      Map<String, String> currNames
+   ) {
       UUID actor = this.lastActors.getOrDefault(guild.guildId, UUID.fromString(guild.founderUuid));
       ServerPlayer actorPlayer = this.server.getPlayerList().getPlayer(actor);
       String actorName = actorPlayer != null ? actorPlayer.getGameProfile().getName() : null;
@@ -358,6 +387,9 @@ final class GuildPCManager {
 
       for (String pokemonId : added) {
          guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "POKEMON_DEPOSITED", actor, current.get(pokemonId)));
+         GuildNetwork.broadcastGuildNotification(
+            this.server, guild, actorName + " metió a " + currNames.getOrDefault(pokemonId, "un Pokémon") + " en la PC del gremio."
+         );
          if (store != null) {
             try {
                UUID u = UUID.fromString(pokemonId);
@@ -380,7 +412,30 @@ final class GuildPCManager {
 
       for (String pokemonIdx : removed) {
          guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "POKEMON_WITHDRAWN", actor, previous.get(pokemonIdx)));
+         GuildNetwork.broadcastGuildNotification(
+            this.server, guild, actorName + " sacó a " + prevNames.getOrDefault(pokemonIdx, "un Pokémon") + " de la PC del gremio."
+         );
       }
+   }
+
+   private static String formatPokemonChatName(Pokemon pokemon) {
+      String species = pokemon.getSpecies().getName();
+      Component nickComp = pokemon.getNickname();
+      String nick = nickComp != null ? nickComp.getString().trim() : "";
+      if (!nick.isEmpty() && !nick.equalsIgnoreCase(species)) {
+         return nick + " (" + species + ")";
+      }
+      return species;
+   }
+
+   private static Map<String, String> snapshotChatNames(PCStore store) {
+      Map<String, String> names = new HashMap<>();
+      for (Pokemon pokemon : store) {
+         if (pokemon != null) {
+            names.put(pokemon.getUuid().toString(), formatPokemonChatName(pokemon));
+         }
+      }
+      return names;
    }
 
    private static Map<String, String> snapshot(PCStore store) {

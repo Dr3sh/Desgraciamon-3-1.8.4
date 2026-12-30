@@ -9,7 +9,11 @@
     "DiscordChatPreviewPreMixin",
     "DiscordChatPreviewPostMixin",
     "FontSetMixin",
-    "ServerEmojiRenderOutputMixin"
+    "ServerEmojiRenderOutputMixin",
+    "DeathScreenMixin",
+    "GuiBadgeTextMixin",
+    "PlayerTabOverlayBadgeMixin",
+    "EmojifulServerEmojiMixin"
   ],
   "injectors": {
     "defaultRequire": 1

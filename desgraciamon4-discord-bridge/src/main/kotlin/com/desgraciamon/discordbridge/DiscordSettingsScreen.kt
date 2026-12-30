@@ -30,6 +30,9 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
 
     private val openedAtNanos = System.nanoTime()
     private var scrollOffset: Double = 0.0
+    private var activeSlider: ListItem.SliderRow? = null
+    private var activeSliderTrackX = 0
+    private val activeSliderTrackW = 96
 
     @JvmField
     val hasBadgesTile: Boolean = true
@@ -56,6 +59,14 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
             val customPillText: (() -> String)? = null,
             val disabledReason: (() -> String?)? = null,
             val onToggle: () -> Unit
+        ) : ListItem()
+        data class SliderRow(
+            val id: String,
+            val title: String,
+            val description: String,
+            val isAvailable: () -> Boolean = { true },
+            val getValue: () -> Int,
+            val setValue: (Int) -> Unit
         ) : ListItem()
     }
 
@@ -108,6 +119,14 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
                     GuildSynergySettingsIntegration.cycle()
                 }
             }
+        ),
+        ListItem.SliderRow(
+            id = "guild_ui_sound_volume",
+            title = "Volumen Sonido UI Gremio",
+            description = "Volumen al tocar la interfaz de gremios (0% = silenciado).",
+            isAvailable = { GuildSynergySettingsIntegration.isInstalled() },
+            getValue = { GuildSynergySettingsIntegration.getUiSoundVolume() },
+            setValue = { GuildSynergySettingsIntegration.setUiSoundVolume(it) }
         ),
         ListItem.SectionHeader("AVISOS EN CHAT"),
         ListItem.SettingRow(
@@ -166,6 +185,7 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
         val out = mutableListOf<ListItem>()
         for (item in items) {
             if (item is ListItem.SettingRow && !item.isAvailable()) continue
+            if (item is ListItem.SliderRow && !item.isAvailable()) continue
             out.add(item)
         }
         return out
@@ -179,12 +199,19 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
         return maxOf(ROW_H, 20 + lines.size * 10)
     }
 
+    private fun rowHeightFor(row: ListItem.SliderRow, rowW: Int): Int {
+        val textMaxW = (rowW - activeSliderTrackW - 28).coerceAtLeast(80)
+        val lines = font.split(Component.literal(row.description), textMaxW)
+        return maxOf(ROW_H + 4, 20 + lines.size * 10)
+    }
+
     private fun computeTotalListHeight(list: List<ListItem>, rowW: Int = BASE_W.toInt() - PAD_X * 2 - 8): Int {
         var h = 0
         for (item in list) {
             h += when (item) {
                 is ListItem.SectionHeader -> SECTION_H + 2
                 is ListItem.SettingRow -> rowHeightFor(item, rowW) + ROW_GAP
+                is ListItem.SliderRow -> rowHeightFor(item, rowW) + ROW_GAP
             }
         }
         return h
@@ -212,6 +239,11 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
             return true
         }
         return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)
+    }
+
+    private fun updateSliderFromLocalX(slider: ListItem.SliderRow, localX: Int) {
+        val ratio = ((localX - activeSliderTrackX).toFloat() / activeSliderTrackW.toFloat()).coerceIn(0.0f, 1.0f)
+        slider.setValue((ratio * 100.0f).roundToInt())
     }
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
@@ -251,6 +283,22 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
                         }
                         curY += rh + ROW_GAP
                     }
+                    is ListItem.SliderRow -> {
+                        val rh = rowHeightFor(item, rowW)
+                        if (localY in curY..(curY + rh)) {
+                            if (button == 0 && item.isAvailable()) {
+                                val trackX = PAD_X + rowW - activeSliderTrackW - 8
+                                activeSlider = item
+                                activeSliderTrackX = trackX
+                                if (localX >= trackX - 4) {
+                                    updateSliderFromLocalX(item, localX)
+                                }
+                                playClick()
+                            }
+                            return true
+                        }
+                        curY += rh + ROW_GAP
+                    }
                 }
             }
         }
@@ -266,6 +314,25 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
         }
 
         return super.mouseClicked(mouseX, mouseY, button)
+    }
+
+    override fun mouseDragged(mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
+        val slider = activeSlider
+        if (button == 0 && slider != null) {
+            val localX = ((mouseX - renderX) / uiScale).toInt()
+            updateSliderFromLocalX(slider, localX)
+            return true
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY)
+    }
+
+    override fun mouseReleased(mouseX: Double, mouseY: Double, button: Int): Boolean {
+        if (button == 0 && activeSlider != null) {
+            activeSlider = null
+            playClick()
+            return true
+        }
+        return super.mouseReleased(mouseX, mouseY, button)
     }
 
     override fun render(graphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -451,6 +518,62 @@ class DiscordSettingsScreen(private val previousScreen: Screen?) : Screen(TextCa
                     }
                     curY += rh + ROW_GAP
                 }
+                is ListItem.SliderRow -> {
+                    val rh = rowHeightFor(item, rowW)
+                    if (curY + rh >= LIST_TOP && curY <= listBottom) {
+                        val available = item.isAvailable()
+                        val isHover = localX in PAD_X..(PAD_X + rowW) &&
+                            localY in maxOf(curY, LIST_TOP)..minOf(curY + rh, listBottom)
+                        val vol = item.getValue().coerceIn(0, 100)
+                        val muted = vol <= 0
+                        val bg = when {
+                            !available -> 0xFF111524.toInt()
+                            isHover || activeSlider?.id == item.id -> 0xFF1F2847.toInt()
+                            else -> 0xFF161C33.toInt()
+                        }
+                        val border = when {
+                            !available -> 0xFF1E263D.toInt()
+                            isHover || activeSlider?.id == item.id -> 0xFF60A5FA.toInt()
+                            else -> 0xFF263052.toInt()
+                        }
+                        val accent = when {
+                            !available -> 0xFF475569.toInt()
+                            muted -> 0xFF64748B.toInt()
+                            else -> 0xFF34D399.toInt()
+                        }
+
+                        graphics.fill(PAD_X, curY, PAD_X + rowW, curY + rh, bg)
+                        graphics.fill(PAD_X, curY, PAD_X + 3, curY + rh, accent)
+                        drawOutline(graphics, PAD_X, curY, rowW, rh, border)
+
+                        val trackW = activeSliderTrackW
+                        val trackX = PAD_X + rowW - trackW - 8
+                        val trackY = curY + rh - 14
+                        val trackH = 6
+                        val fillW = ((vol / 100.0f) * trackW).roundToInt().coerceIn(0, trackW)
+                        val valueLabel = if (muted) "SILENCIADO" else "$vol%"
+                        val valueColor = if (muted) 0xFF94A3B8.toInt() else 0xFFA7F3D0.toInt()
+                        graphics.drawCenteredString(font, valueLabel, trackX + trackW / 2, curY + 5, valueColor)
+
+                        graphics.fill(trackX, trackY, trackX + trackW, trackY + trackH, 0xFF0F172A.toInt())
+                        if (fillW > 0) {
+                            graphics.fill(trackX, trackY, trackX + fillW, trackY + trackH, 0xFF34D399.toInt())
+                        }
+                        drawOutline(graphics, trackX, trackY, trackW, trackH, 0xFF334155.toInt())
+
+                        val knobX = (trackX + fillW - 3).coerceIn(trackX, trackX + trackW - 6)
+                        graphics.fill(knobX, trackY - 2, knobX + 6, trackY + trackH + 2, if (muted) 0xFF94A3B8.toInt() else 0xFFE2E8F0.toInt())
+
+                        val textMaxW = (trackX - (PAD_X + 10) - 8).coerceAtLeast(80)
+                        graphics.drawString(font, font.plainSubstrByWidth(item.title, textMaxW), PAD_X + 10, curY + 6, 0xFFFFFFFF.toInt(), false)
+                        val descLines = font.split(Component.literal(item.description), textMaxW)
+                        val descColor = if (isHover) 0xFFCBD5E1.toInt() else 0xFF94A3B8.toInt()
+                        for ((li, line) in descLines.withIndex()) {
+                            graphics.drawString(font, line, PAD_X + 10, curY + 18 + li * 10, descColor, false)
+                        }
+                    }
+                    curY += rh + ROW_GAP
+                }
             }
         }
 
@@ -604,6 +727,18 @@ internal object GuildSynergySettingsIntegration {
         val clazz = Class.forName(CONFIG_CLASS)
         clazz.getMethod("cycleSynergyBarMode").invoke(null) as String
     }.getOrDefault("CICLO (6s)")
+
+    fun getUiSoundVolume(): Int = runCatching {
+        val clazz = Class.forName(CONFIG_CLASS)
+        clazz.getMethod("getUiSoundVolume").invoke(null) as Int
+    }.getOrDefault(50)
+
+    fun setUiSoundVolume(percent: Int) {
+        runCatching {
+            val clazz = Class.forName(CONFIG_CLASS)
+            clazz.getMethod("setUiSoundVolume", Int::class.javaPrimitiveType).invoke(null, percent.coerceIn(0, 100))
+        }
+    }
 
     fun readInventory(): Boolean = false
     fun toggleInventory(): Boolean = false

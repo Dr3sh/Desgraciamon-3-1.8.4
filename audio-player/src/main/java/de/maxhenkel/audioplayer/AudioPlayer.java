@@ -65,7 +65,13 @@ public class AudioPlayer implements ModInitializer {
 
         AUDIO_CACHE = new AudioCache(SERVER_CONFIG.cacheSize.get());
 
-        ServerLifecycleEvents.SERVER_STARTED.register(WebServerEvents::onServerStarted);
-        ServerLifecycleEvents.SERVER_STOPPING.register(WebServerEvents::onServerStopped);
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            WebServerEvents.onServerStarted(server);
+            de.maxhenkel.audioplayer.downloader.StreamAudioDownloader.initOauthOnServerStart();
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            de.maxhenkel.audioplayer.downloader.StreamAudioDownloader.saveOauthTokenIfPresent();
+            WebServerEvents.onServerStopped(server);
+        });
     }
 }

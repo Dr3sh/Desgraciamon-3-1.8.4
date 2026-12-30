@@ -1,6 +1,7 @@
 package com.desgraciamon.announcements.mixin;
 
 import com.desgraciamon.announcements.BulletinStore;
+import com.desgraciamon.events.TimedEventManager;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.stats.Stat;
@@ -21,6 +22,7 @@ public abstract class CraftStatMixin {
             ServerPlayer player = (ServerPlayer) (Object) this;
             String itemId = BuiltInRegistries.ITEM.getKey(item).toString();
             BulletinStore.INSTANCE.progressCraft(player, itemId, increment);
+            TimedEventManager.INSTANCE.onItemCrafted(player, itemId, increment);
         }
     }
 }

@@ -29,6 +29,20 @@ public abstract class CameraMixin {
     @Shadow
     protected abstract void setRotation(float yRot, float xRot);
 
+    @Inject(method = "setup", at = @At("HEAD"))
+    private void desgraciamon$prepareCinematicCamera(
+            BlockGetter level,
+            Entity entity,
+            boolean detached,
+            boolean mirrored,
+            float partialTick,
+            CallbackInfo ci
+    ) {
+        if (CinematicClientEngine.INSTANCE.isCinematicActive()) {
+            CinematicClientEngine.INSTANCE.updateCamera(partialTick);
+        }
+    }
+
     @Inject(method = "setup", at = @At("TAIL"))
     private void desgraciamon$overrideCinematicCamera(
             BlockGetter level,
@@ -40,7 +54,6 @@ public abstract class CameraMixin {
     ) {
         if (CinematicClientEngine.INSTANCE.isCinematicActive()) {
             this.detached = true;
-            CinematicClientEngine.INSTANCE.updateCamera(partialTick);
             Vec3 pos = CinematicClientEngine.INSTANCE.getCameraPos();
             float yaw = CinematicClientEngine.INSTANCE.getCameraYaw();
             float pitch = CinematicClientEngine.INSTANCE.getCameraPitch();

@@ -2,9 +2,14 @@
   "required": true,
   "minVersion": "0.8",
   "package": "com.desgraciamon.cinematics.mixin",
+  "plugin": "com.desgraciamon.cinematics.mixin.CinematicsMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "ServerPlayerMixin"
+    "ChunkMapMixin",
+    "ChunkMapVanillaTrackingMixin",
+    "PlayerChunkSenderMixin",
+    "ServerPlayerMixin",
+    "TrackedEntityMixin"
   ],
   "client": [
     "CameraMixin",

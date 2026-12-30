@@ -30,7 +30,7 @@ internal object SpawnCommand {
     )
 
     private val defaultTexts: Map<String, String> = linkedMapOf(
-        "spawn.teleported" to "<color=#55FF55>Has sido teletransportado al </color><prism=#FFD700,#38BDF8><bold>Spawn</bold></prism><color=#55FF55>.</color>",
+        "spawn.teleported" to "<color=#003cf0>Te teletransportaste al </color><prism=#3C6CFB,#00BFFF>Spawn</prism><color=#003cf0>.</color>",
         "spawn.set" to "<color=#55FF55>Spawn del servidor guardado en </color><color=#FFFFFF>{coords}</color> <color=#9CA3AF>({dimension})</color><color=#55FF55>.</color>",
         "spawn.invalid_dimension" to "<color=#EF4444>No se pudo encontrar la dimensión del spawn ({dimension}).</color>"
     )
@@ -87,16 +87,10 @@ internal object SpawnCommand {
             Commands.literal("spawn")
                 .executes { ctx -> teleportToSpawn(ctx.source.playerOrException) }
                 .then(
-                    Commands.literal("set")
-                        .requires { it.hasPermission(2) }
+                    Commands.literal("fijar")
+                        .requires { AdminAuth.isAdminSource(it) }
                         .executes { ctx -> setWorldSpawn(ctx.source.playerOrException) }
                 )
-        )
-
-        dispatcher.register(
-            Commands.literal("setspawn")
-                .requires { it.hasPermission(2) }
-                .executes { ctx -> setWorldSpawn(ctx.source.playerOrException) }
         )
     }
 
@@ -118,23 +112,20 @@ internal object SpawnCommand {
 
     private fun teleportToSpawn(player: ServerPlayer): Int {
         val server = player.server
+        val overworld = server.overworld()
         val saved = loadSpawn(server)
-        if (saved == null) {
-            val overworld = server.overworld()
+
+        player.stopRiding()
+        player.fallDistance = 0f
+        player.setDeltaMovement(0.0, 0.0, 0.0)
+
+        val target = saved?.takeIf { it.dimension.equals("minecraft:overworld", ignoreCase = true) }
+        if (target == null) {
             val pos = overworld.sharedSpawnPos
             player.teleportTo(overworld, pos.x + 0.5, pos.y.toDouble(), pos.z + 0.5, overworld.sharedSpawnAngle, 0.0f)
-            player.sendSystemMessage(text("spawn.teleported"))
-            return 1
+        } else {
+            player.teleportTo(overworld, target.x, target.y, target.z, target.yaw, target.pitch)
         }
-
-        val loc = ResourceLocation.tryParse(saved.dimension)
-        val targetLevel = loc?.let { server.getLevel(ResourceKey.create(Registries.DIMENSION, it)) }
-        if (targetLevel == null) {
-            player.sendSystemMessage(text("spawn.invalid_dimension", "dimension" to saved.dimension))
-            return 0
-        }
-
-        player.teleportTo(targetLevel, saved.x, saved.y, saved.z, saved.yaw, saved.pitch)
         player.sendSystemMessage(text("spawn.teleported"))
         return 1
     }

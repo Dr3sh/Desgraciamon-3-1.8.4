@@ -2,11 +2,14 @@ package com.desgraciamon.discordbridge
 
 import com.cobblemon.mod.common.Cobblemon
 import com.cobblemon.mod.common.api.pokedex.PokedexEntryProgress
+import com.cobblemon.mod.common.api.pokemon.PokemonSpecies
 import com.google.gson.JsonParser
 import com.mojang.authlib.properties.Property
 import net.dv8tion.jda.api.EmbedBuilder
 import net.dv8tion.jda.api.entities.MessageEmbed
 import net.dv8tion.jda.api.entities.User
+import net.fabricmc.loader.api.FabricLoader
+import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.stats.Stats
@@ -112,8 +115,24 @@ object ProfileService {
         embed.addField("Liga Pokémon ($overallPct% · $totalEarnedAllRegions/$totalPossibleAllRegions)", leagueValue, true)
         embed.addBlankField(true)
 
-        // Fila 3: Medallas de la región seleccionada en 2 columnas (4 + 4) + Campeón
-        if (regProg != null) {
+        // Fila 3: Vista de Tipos Pokémon (18 tipos en 3 columnas lado a lado) o Medallas de la región seleccionada
+        if (effectiveRegionKey == "tipos") {
+            val typeCounts = getTypeCounts(server, playerId)
+            val cols = TYPE_DISPLAY.chunked(6)
+            for ((idx, col) in cols.withIndex()) {
+                val title = if (idx == 0) "Capturas por Tipo (especies distintas)" else "\u200B"
+                val text = col.joinToString("\n") { (key, emoji, label) ->
+                    val count = typeCounts[key] ?: 0
+                    val nextTarget = when {
+                        count < 25 -> 25
+                        count < 50 -> 50
+                        else -> 100
+                    }
+                    "$emoji **$label:** `$count/$nextTarget`"
+                }
+                embed.addField(title, text, true)
+            }
+        } else if (regProg != null) {
             val isCurrentActive = regProg.series.id.equals(gymSummary.regionId, ignoreCase = true)
             val activeTag = if (isCurrentActive) " — Activa" else ""
             val (leftBadges, rightBadges) = formatRegionBadgesColumns(regProg)
@@ -135,9 +154,71 @@ object ProfileService {
             embed.addField("\u200B", champLine, false)
         }
 
-        embed.setFooter("Desgraciamon 3 • Usa el menú inferior para cambiar de región", targetDiscordUser.effectiveAvatarUrl)
+        embed.setFooter("Desgraciamon 3 • Usa el menú inferior para ver regiones o tipos Pokémon", targetDiscordUser.effectiveAvatarUrl)
         embed.setTimestamp(Instant.now())
         return embed.build()
+    }
+
+    private val TYPE_DISPLAY: List<Triple<String, String, String>> = listOf(
+        Triple("normal", "⚪", "Normal"),
+        Triple("fire", "🔥", "Fuego"),
+        Triple("water", "💧", "Agua"),
+        Triple("grass", "🌿", "Planta"),
+        Triple("electric", "⚡", "Eléctrico"),
+        Triple("ice", "❄️", "Hielo"),
+        Triple("fighting", "🥊", "Lucha"),
+        Triple("poison", "☠️", "Veneno"),
+        Triple("ground", "🏜️", "Tierra"),
+        Triple("flying", "🕊️", "Volador"),
+        Triple("psychic", "🔮", "Psíquico"),
+        Triple("bug", "🐛", "Bicho"),
+        Triple("rock", "🪨", "Roca"),
+        Triple("ghost", "👻", "Fantasma"),
+        Triple("dragon", "🐉", "Dragón"),
+        Triple("dark", "🌙", "Siniestro"),
+        Triple("steel", "⚙️", "Acero"),
+        Triple("fairy", "✨", "Hada")
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun getTypeCounts(server: MinecraftServer, playerId: UUID): Map<String, Int> {
+        val shared = runCatching {
+            val fn = FabricLoader.getInstance().objectShare.get("desgraciamon:type_counts")
+                as? java.util.function.Function<UUID, Map<String, Int>>
+            fn?.apply(playerId)
+        }.getOrNull()
+        if (shared != null && shared.isNotEmpty()) {
+            return shared
+        }
+
+        // Fallback: compute directly from Pokedex OWNED + PC + Party (distinct species, dual types count for both)
+        val speciesTypes = HashMap<String, MutableSet<String>>()
+        runCatching {
+            val dex = Cobblemon.playerDataManager.getPokedexData(playerId)
+            for ((speciesId, record) in dex.speciesRecords) {
+                if (record.getKnowledge() == PokedexEntryProgress.OWNED) {
+                    val key = speciesId.toString().lowercase(Locale.ROOT)
+                    val species = PokemonSpecies.getByIdentifier(speciesId) ?: continue
+                    val set = speciesTypes.computeIfAbsent(key) { LinkedHashSet() }
+                    for (t in species.types) set.add(t.name.lowercase(Locale.ROOT))
+                }
+            }
+        }
+        val pc = runCatching { Cobblemon.storage.getPC(playerId, server.registryAccess()).toList() }.getOrNull() ?: emptyList()
+        val party = runCatching { Cobblemon.storage.getParty(playerId, server.registryAccess()).toList() }.getOrNull() ?: emptyList()
+        for (p in pc + party) {
+            val key = p.species.resourceIdentifier.toString().lowercase(Locale.ROOT)
+            val set = speciesTypes.computeIfAbsent(key) { LinkedHashSet() }
+            for (t in p.types) set.add(t.name.lowercase(Locale.ROOT))
+        }
+        val counts = LinkedHashMap<String, Int>(TYPE_DISPLAY.size)
+        for ((k, _, _) in TYPE_DISPLAY) counts[k] = 0
+        for ((_, types) in speciesTypes) {
+            for (tk in types) {
+                if (counts.containsKey(tk)) counts[tk] = (counts[tk] ?: 0) + 1
+            }
+        }
+        return counts
     }
 
     private fun formatBadgeLine(b: EarnedBadgeDetail): String {

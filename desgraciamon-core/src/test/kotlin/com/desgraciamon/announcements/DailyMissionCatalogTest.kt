@@ -62,8 +62,9 @@ class DailyMissionCatalogTest {
         assertEquals("#2D333B", file.uiTheme.borderHex)
         assertEquals("#38BDF8", file.uiTheme.dailyAccentHex)
         assertEquals("#38BDF8", file.uiTheme.notificationColorHex)
-        assertTrue(file.dailyBonus.moneyReward > 0L)
+        assertTrue(file.dailyBonus.moneyReward >= DailyMissionCatalog.MIN_DAILY_MONEY_REWARD)
         assertTrue(file.dailyBonus.itemRewards.isNotEmpty())
+        assertTrue(allMissions.all { it.moneyReward >= DailyMissionCatalog.MIN_DAILY_MONEY_REWARD })
 
         // Zero emojis in raw JSON
         val rawJson = Files.readString(tempDir.resolve(DailyMissionCatalog.FILE_NAME))

@@ -294,6 +294,7 @@ public class StreamAudioDownloader {
                     new LanguageAwareClient(new WebEmbedded()),
                     new LanguageAwareClient(new AndroidMusic())
             );
+            initYoutubeOauth2(yt);
             manager.registerSourceManager(yt);
             manager.registerSourceManager(SoundCloudAudioSourceManager.createDefault());
             manager.registerSourceManager(new HttpAudioSourceManager());
@@ -301,6 +302,65 @@ public class StreamAudioDownloader {
             youtubeSourceManager = yt;
             playerManager = manager;
         }
+    }
+
+    private static final Path OAUTH_TOKEN_FILE = net.fabricmc.loader.api.FabricLoader.getInstance()
+            .getConfigDir().resolve(de.maxhenkel.audioplayer.AudioPlayer.MODID).resolve("youtube_oauth.txt");
+    private static volatile String lastSavedOauthToken = "";
+
+    public static void initOauthOnServerStart() {
+        ensureManagerInitialized();
+    }
+
+    public static void saveOauthTokenIfPresent() {
+        YoutubeAudioSourceManager yt = youtubeSourceManager;
+        if (yt == null) return;
+        String token = yt.getOauth2RefreshToken();
+        if (token == null || token.isBlank() || token.equals(lastSavedOauthToken)) {
+            return;
+        }
+        try {
+            Files.createDirectories(OAUTH_TOKEN_FILE.getParent());
+            Files.writeString(OAUTH_TOKEN_FILE, token.trim(), StandardCharsets.UTF_8);
+            lastSavedOauthToken = token.trim();
+            de.maxhenkel.audioplayer.AudioPlayer.LOGGER.info("YouTube OAuth2 refresh token guardado en {}", OAUTH_TOKEN_FILE);
+        } catch (IOException e) {
+            de.maxhenkel.audioplayer.AudioPlayer.LOGGER.warn("No se pudo guardar youtube_oauth.txt", e);
+        }
+    }
+
+    private static void initYoutubeOauth2(YoutubeAudioSourceManager yt) {
+        String savedToken = null;
+        try {
+            if (Files.exists(OAUTH_TOKEN_FILE)) {
+                String raw = Files.readString(OAUTH_TOKEN_FILE, StandardCharsets.UTF_8).trim();
+                if (!raw.isEmpty()) {
+                    savedToken = raw;
+                    lastSavedOauthToken = raw;
+                }
+            }
+        } catch (IOException e) {
+            de.maxhenkel.audioplayer.AudioPlayer.LOGGER.warn("No se pudo leer youtube_oauth.txt", e);
+        }
+
+        if (savedToken != null) {
+            yt.useOauth2(savedToken, true);
+            de.maxhenkel.audioplayer.AudioPlayer.LOGGER.info("YouTube OAuth2 cargado desde {}", OAUTH_TOKEN_FILE);
+        } else {
+            de.maxhenkel.audioplayer.AudioPlayer.LOGGER.info("Iniciando vinculacion YouTube OAuth2: revisa el enlace y codigo en consola (https://www.google.com/device).");
+            yt.useOauth2(null, false);
+            scheduleOauthTokenPoll(0);
+        }
+    }
+
+    private static void scheduleOauthTokenPoll(int attempt) {
+        if (attempt >= 60) return;
+        de.maxhenkel.audioplayer.AudioPlayer.SCHEDULED_EXECUTOR.schedule(() -> {
+            saveOauthTokenIfPresent();
+            if (lastSavedOauthToken.isEmpty()) {
+                scheduleOauthTokenPoll(attempt + 1);
+            }
+        }, 5, TimeUnit.SECONDS);
     }
 
     public static boolean isStreamingUrl(String rawUrl) {

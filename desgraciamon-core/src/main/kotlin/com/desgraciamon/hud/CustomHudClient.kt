@@ -11,8 +11,6 @@ class CustomHudClient : ClientModInitializer {
     override fun onInitializeClient() {
         ClientCommandRegistrationCallback.EVENT.register { dispatcher, _ ->
             registerCommands(dispatcher, "hud")
-            registerCommands(dispatcher, "customhud")
-            registerCommands(dispatcher, "desgraciamonhud")
         }
     }
 
@@ -25,15 +23,7 @@ class CustomHudClient : ClientModInitializer {
                     1
                 }
                 .then(
-                    ClientCommandManager.literal("toggle")
-                        .executes { ctx ->
-                            val newState = CustomHudConfig.toggle()
-                            sendFeedback(ctx.source, newState)
-                            1
-                        }
-                )
-                .then(
-                    ClientCommandManager.literal("on")
+                    ClientCommandManager.literal("activar")
                         .executes { ctx ->
                             CustomHudConfig.setEnabled(true)
                             sendFeedback(ctx.source, true)
@@ -41,15 +31,7 @@ class CustomHudClient : ClientModInitializer {
                         }
                 )
                 .then(
-                    ClientCommandManager.literal("enable")
-                        .executes { ctx ->
-                            CustomHudConfig.setEnabled(true)
-                            sendFeedback(ctx.source, true)
-                            1
-                        }
-                )
-                .then(
-                    ClientCommandManager.literal("off")
+                    ClientCommandManager.literal("desactivar")
                         .executes { ctx ->
                             CustomHudConfig.setEnabled(false)
                             sendFeedback(ctx.source, false)
@@ -57,15 +39,7 @@ class CustomHudClient : ClientModInitializer {
                         }
                 )
                 .then(
-                    ClientCommandManager.literal("disable")
-                        .executes { ctx ->
-                            CustomHudConfig.setEnabled(false)
-                            sendFeedback(ctx.source, false)
-                            1
-                        }
-                )
-                .then(
-                    ClientCommandManager.literal("status")
+                    ClientCommandManager.literal("estado")
                         .executes { ctx ->
                             val isEnabled = CustomHudConfig.isEnabled()
                             val statusText = if (isEnabled) "§aActivado" else "§cDesactivado"

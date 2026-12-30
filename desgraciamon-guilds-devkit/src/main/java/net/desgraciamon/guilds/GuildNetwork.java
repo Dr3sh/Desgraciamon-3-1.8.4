@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -36,7 +37,32 @@ final class GuildNetwork {
    private static final Pattern ARGUMENT = Pattern.compile("[A-Za-z0-9_#-]{1,64}");
    private static final DateTimeFormatter OFFLINE_TIME = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm", Locale.ROOT).withZone(ZoneId.of("America/Caracas"));
    private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("dd/MM/yyyy - HH:mm:ss", Locale.ROOT).withZone(ZoneId.of("America/Caracas"));
+   private static final long VAULT_NOTIFY_WINDOW_MS = 5000L;
+   private static final java.util.concurrent.ConcurrentHashMap<String, PendingVaultNotification> PENDING_VAULT_NOTIFICATIONS = new java.util.concurrent.ConcurrentHashMap<>();
    private static Supplier<GuildStorage> storageSupplier;
+
+   private static final class PendingVaultNotification {
+      final String guildId;
+      final UUID actorUuid;
+      final String actorName;
+      final boolean deposited;
+      final Component itemComp;
+      int totalCount;
+      long lastEventAtMs;
+
+      PendingVaultNotification(String guildId, UUID actorUuid, String actorName, boolean deposited, Component itemComp, int totalCount, long lastEventAtMs) {
+         this.guildId = guildId;
+         this.actorUuid = actorUuid;
+         this.actorName = actorName;
+         this.deposited = deposited;
+         this.itemComp = itemComp;
+         this.totalCount = totalCount;
+         this.lastEventAtMs = lastEventAtMs;
+      }
+   }
+
+   private record VaultNotice(boolean deposited, int count, Component itemComp, String itemKey) {
+   }
 
    private GuildNetwork() {
    }
@@ -142,6 +168,8 @@ final class GuildNetwork {
                      + encodedUploader
                      + "|"
                      + waypoint.sharedTimestamp
+                     + "|"
+                     + (waypoint.ownerUuid == null ? "" : waypoint.ownerUuid)
                );
             }
          }
@@ -259,6 +287,173 @@ final class GuildNetwork {
             ServerPlayer online = server.getPlayerList().getPlayer(UUID.fromString(m.playerUuid));
             if (online != null) {
                online.sendSystemMessage(formatted);
+            }
+         }
+      }
+   }
+
+   static void broadcastGuildNotification(MinecraftServer server, GuildStorage.Guild guild, String text) {
+      if (text == null || text.isBlank()) {
+         return;
+      }
+      broadcastGuildNotification(server, guild, Component.literal(text));
+   }
+
+   static void broadcastGuildNotification(MinecraftServer server, GuildStorage.Guild guild, Component message) {
+      if (server == null || guild == null || guild.disbanded || message == null) {
+         return;
+      }
+
+      int parsedColor;
+      try {
+         parsedColor = Integer.parseInt(guild.colorHex.replace("#", ""), 16);
+      } catch (Exception ignored) {
+         parsedColor = 3395962;
+      }
+
+      int colorInt = parsedColor;
+      Component formatted = Component.literal("[" + guild.name + "] ")
+         .append(message)
+         .withStyle(style -> style.withColor(colorInt));
+
+      for (GuildStorage.Member m : guild.members.values()) {
+         try {
+            ServerPlayer online = server.getPlayerList().getPlayer(UUID.fromString(m.playerUuid));
+            if (online != null) {
+               online.sendSystemMessage(formatted);
+            }
+         } catch (IllegalArgumentException ignored) {
+         }
+      }
+   }
+
+   private static Component itemDisplayComponent(ItemStack stack) {
+      if (stack == null || stack.isEmpty()) {
+         return Component.empty();
+      }
+      if (stack.has(DataComponents.CUSTOM_NAME)) {
+         return stack.getHoverName().copy();
+      }
+      return Component.translatable(stack.getDescriptionId());
+   }
+
+   private static String itemLogToken(ItemStack stack) {
+      if (stack == null || stack.isEmpty()) {
+         return "";
+      }
+      if (stack.has(DataComponents.CUSTOM_NAME)) {
+         return stack.getHoverName().getString();
+      }
+      return "§TR:" + stack.getDescriptionId() + "|" + stack.getHoverName().getString() + "§ENDTR";
+   }
+
+   private static Component buildVaultItemNotification(String actorName, boolean deposited, int count, Component itemComp) {
+      return Component.literal(actorName + (deposited ? " metió " : " sacó ") + count + "x ")
+         .append(itemComp)
+         .append(Component.literal(deposited ? " en el inventario del gremio." : " del inventario del gremio."));
+   }
+
+   private static String itemNotificationKey(ItemStack stack) {
+      if (stack == null || stack.isEmpty()) {
+         return "";
+      }
+      if (stack.has(DataComponents.CUSTOM_NAME)) {
+         return "custom:" + stack.getHoverName().getString();
+      }
+      return "tr:" + stack.getDescriptionId();
+   }
+
+   private static void queueVaultItemNotification(
+      GuildStorage.Guild guild,
+      UUID playerUuid,
+      String actorName,
+      boolean deposited,
+      int count,
+      Component itemComp,
+      String itemKey
+   ) {
+      if (guild == null || guild.disbanded || count <= 0 || itemComp == null) {
+         return;
+      }
+      long now = System.currentTimeMillis();
+      String key = guild.guildId + "|" + playerUuid + "|" + (deposited ? "IN" : "OUT") + "|" + (itemKey == null ? "" : itemKey);
+      PENDING_VAULT_NOTIFICATIONS.compute(key, (k, existing) -> {
+         if (existing == null) {
+            return new PendingVaultNotification(guild.guildId, playerUuid, actorName, deposited, itemComp, count, now);
+         }
+         existing.totalCount += count;
+         existing.lastEventAtMs = now;
+         return existing;
+      });
+   }
+
+   static void flushVaultNotificationsForPlayer(MinecraftServer server, UUID playerUuid) {
+      if (server == null || playerUuid == null || PENDING_VAULT_NOTIFICATIONS.isEmpty()) {
+         return;
+      }
+      GuildStorage storage = storageSupplier == null ? null : storageSupplier.get();
+      if (storage == null) {
+         return;
+      }
+      for (String key : new ArrayList<>(PENDING_VAULT_NOTIFICATIONS.keySet())) {
+         final PendingVaultNotification[] flushed = new PendingVaultNotification[1];
+         PENDING_VAULT_NOTIFICATIONS.compute(key, (k, existing) -> {
+            if (existing == null) {
+               return null;
+            }
+            if (playerUuid.equals(existing.actorUuid)) {
+               flushed[0] = existing;
+               return null;
+            }
+            return existing;
+         });
+         PendingVaultNotification entry = flushed[0];
+         if (entry != null) {
+            GuildStorage.Guild guild = storage.getGuild(entry.guildId);
+            if (guild != null) {
+               broadcastGuildNotification(
+                  server,
+                  guild,
+                  buildVaultItemNotification(entry.actorName, entry.deposited, entry.totalCount, entry.itemComp)
+               );
+            }
+         }
+      }
+   }
+
+   static void tickVaultNotifications(MinecraftServer server, boolean forceFlush) {
+      if (PENDING_VAULT_NOTIFICATIONS.isEmpty()) {
+         return;
+      }
+      GuildStorage storage = storageSupplier == null ? null : storageSupplier.get();
+      if (storage == null) {
+         if (forceFlush) {
+            PENDING_VAULT_NOTIFICATIONS.clear();
+         }
+         return;
+      }
+      long now = System.currentTimeMillis();
+      for (String key : new ArrayList<>(PENDING_VAULT_NOTIFICATIONS.keySet())) {
+         final PendingVaultNotification[] flushed = new PendingVaultNotification[1];
+         PENDING_VAULT_NOTIFICATIONS.compute(key, (k, existing) -> {
+            if (existing == null) {
+               return null;
+            }
+            if (forceFlush || now - existing.lastEventAtMs >= VAULT_NOTIFY_WINDOW_MS) {
+               flushed[0] = existing;
+               return null;
+            }
+            return existing;
+         });
+         PendingVaultNotification entry = flushed[0];
+         if (entry != null) {
+            GuildStorage.Guild guild = storage.getGuild(entry.guildId);
+            if (guild != null) {
+               broadcastGuildNotification(
+                  server,
+                  guild,
+                  buildVaultItemNotification(entry.actorName, entry.deposited, entry.totalCount, entry.itemComp)
+               );
             }
          }
       }
@@ -426,13 +621,16 @@ final class GuildNetwork {
       }
 
       boolean changed = false;
+      VaultNotice quickNotice = null;
       synchronized (guild) {
          NonNullList<ItemStack> vault = guild.getVault();
          if ("PLAYER".equals(srcType)) {
             ItemStack src = player.getInventory().getItem(srcSlot);
             if (!src.isEmpty()) {
                ItemStack working = src.copy();
-               String itemName = working.getHoverName().getString();
+               Component itemComp = itemDisplayComponent(working);
+               String itemToken = itemLogToken(working);
+               String itemKey = itemNotificationKey(working);
                int original = working.getCount();
 
                for (int i = 0; i < 27 && !working.isEmpty(); i++) {
@@ -462,9 +660,10 @@ final class GuildNetwork {
                   guild.activityLog
                      .add(
                         new GuildStorage.Activity(
-                           LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), moved + "x " + itemName, player.getGameProfile().getName()
+                           LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), moved + "x " + itemToken, player.getGameProfile().getName()
                         )
                      );
+                  quickNotice = new VaultNotice(true, moved, itemComp, itemKey);
                   changed = true;
                }
             }
@@ -472,7 +671,9 @@ final class GuildNetwork {
             ItemStack v = (ItemStack)vault.get(srcSlot);
             if (!v.isEmpty()) {
                ItemStack working = v.copy();
-               String itemName = working.getHoverName().getString();
+               Component itemComp = itemDisplayComponent(working);
+               String itemToken = itemLogToken(working);
+               String itemKey = itemNotificationKey(working);
                int original = working.getCount();
 
                for (int i = 0; i < 36 && !working.isEmpty(); i++) {
@@ -502,9 +703,10 @@ final class GuildNetwork {
                   guild.activityLog
                      .add(
                         new GuildStorage.Activity(
-                           LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), moved + "x " + itemName, player.getGameProfile().getName()
+                           LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), moved + "x " + itemToken, player.getGameProfile().getName()
                         )
                      );
+                  quickNotice = new VaultNotice(false, moved, itemComp, itemKey);
                   changed = true;
                }
             }
@@ -517,7 +719,19 @@ final class GuildNetwork {
       if (changed) {
          storage.saveGuild(guild);
          syncGuildMembers(player.getServer(), guild, storage);
+         if (quickNotice != null) {
+            queueVaultItemNotification(
+               guild,
+               player.getUUID(),
+               player.getGameProfile().getName(),
+               quickNotice.deposited(),
+               quickNotice.count(),
+               quickNotice.itemComp(),
+               quickNotice.itemKey()
+            );
+         }
       } else {
+         player.inventoryMenu.sendAllDataToRemote();
          sync(player, player.getServer(), storage);
       }
    }
@@ -547,12 +761,32 @@ final class GuildNetwork {
       }
 
       int moved;
-      String itemName = "";
+      Component itemComp = Component.empty();
+      String itemToken = "";
+      String itemKey = "";
+      Component swappedDstComp = Component.empty();
+      String swappedDstToken = "";
+      String swappedDstKey = "";
+      int swappedDstCount = 0;
+      List<VaultNotice> notifications = new ArrayList<>();
+      String actorName = player.getGameProfile().getName();
       synchronized (guild) {
          NonNullList<ItemStack> vault = guild.getVault();
          ItemStack srcPreview = getSlotStack(player, vault, srcType, srcSlot);
          if (srcPreview != null && !srcPreview.isEmpty()) {
-            itemName = srcPreview.getHoverName().getString();
+            itemComp = itemDisplayComponent(srcPreview);
+            itemToken = itemLogToken(srcPreview);
+            itemKey = itemNotificationKey(srcPreview);
+         }
+         ItemStack dstPreview = getSlotStack(player, vault, dstType, dstSlot);
+         boolean isSwapCandidate = srcPreview != null && !srcPreview.isEmpty()
+            && dstPreview != null && !dstPreview.isEmpty()
+            && !ItemStack.isSameItemSameComponents(srcPreview, dstPreview);
+         if (isSwapCandidate) {
+            swappedDstComp = itemDisplayComponent(dstPreview);
+            swappedDstToken = itemLogToken(dstPreview);
+            swappedDstKey = itemNotificationKey(dstPreview);
+            swappedDstCount = dstPreview.getCount();
          }
          moved = executeSingleVaultTransfer(player, vault, srcType, srcSlot, dstType, dstSlot, amount, true);
          if (moved > 0) {
@@ -560,16 +794,36 @@ final class GuildNetwork {
                guild.activityLog
                   .add(
                      new GuildStorage.Activity(
-                        LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), moved + "x " + itemName, player.getGameProfile().getName()
+                        LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), moved + "x " + itemToken, actorName
                      )
                   );
+               notifications.add(new VaultNotice(true, moved, itemComp, itemKey));
+               if (isSwapCandidate && swappedDstCount > 0) {
+                  guild.activityLog
+                     .add(
+                        new GuildStorage.Activity(
+                           LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), swappedDstCount + "x " + swappedDstToken, actorName
+                        )
+                     );
+                  notifications.add(new VaultNotice(false, swappedDstCount, swappedDstComp, swappedDstKey));
+               }
             } else if ("VAULT".equals(srcType) && "PLAYER".equals(dstType)) {
                guild.activityLog
                   .add(
                      new GuildStorage.Activity(
-                        LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), moved + "x " + itemName, player.getGameProfile().getName()
+                        LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), moved + "x " + itemToken, actorName
                      )
                   );
+               notifications.add(new VaultNotice(false, moved, itemComp, itemKey));
+               if (isSwapCandidate && swappedDstCount > 0) {
+                  guild.activityLog
+                     .add(
+                        new GuildStorage.Activity(
+                           LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), swappedDstCount + "x " + swappedDstToken, actorName
+                        )
+                     );
+                  notifications.add(new VaultNotice(true, swappedDstCount, swappedDstComp, swappedDstKey));
+               }
             }
          }
       }
@@ -580,10 +834,16 @@ final class GuildNetwork {
          player.getInventory().setChanged();
          player.inventoryMenu.broadcastChanges();
          player.containerMenu.broadcastChanges();
+         if (moved == 0) {
+            player.inventoryMenu.sendAllDataToRemote();
+         }
       }
       if (moved > 0 && touchedVault) {
          storage.saveGuild(guild);
          syncGuildMembers(player.getServer(), guild, storage);
+         for (VaultNotice note : notifications) {
+            queueVaultItemNotification(guild, player.getUUID(), actorName, note.deposited(), note.count(), note.itemComp(), note.itemKey());
+         }
       } else {
          sync(player, player.getServer(), storage);
       }
@@ -618,13 +878,17 @@ final class GuildNetwork {
       int totalMoved = 0;
       boolean touchedPlayer = "PLAYER".equals(srcType);
       boolean touchedVault = "VAULT".equals(srcType);
-      String itemName = "";
+      Component itemComp = Component.empty();
+      String itemToken = "";
+      String itemKey = "";
 
       synchronized (guild) {
          NonNullList<ItemStack> vault = guild.getVault();
          ItemStack srcPreview = getSlotStack(player, vault, srcType, srcSlot);
          if (srcPreview != null && !srcPreview.isEmpty()) {
-            itemName = srcPreview.getHoverName().getString();
+            itemComp = itemDisplayComponent(srcPreview);
+            itemToken = itemLogToken(srcPreview);
+            itemKey = itemNotificationKey(srcPreview);
             ItemStack template = srcPreview.copy();
             int totalBefore = countMatchingItems(player, vault, template);
             ItemStack[] snap = snapshotContainer(player, vault);
@@ -685,7 +949,7 @@ final class GuildNetwork {
                guild.activityLog
                   .add(
                      new GuildStorage.Activity(
-                        LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), totalDeposited + "x " + itemName, player.getGameProfile().getName()
+                        LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), totalDeposited + "x " + itemToken, player.getGameProfile().getName()
                      )
                   );
             }
@@ -693,7 +957,7 @@ final class GuildNetwork {
                guild.activityLog
                   .add(
                      new GuildStorage.Activity(
-                        LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), totalWithdrawn + "x " + itemName, player.getGameProfile().getName()
+                        LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), totalWithdrawn + "x " + itemToken, player.getGameProfile().getName()
                      )
                   );
             }
@@ -704,10 +968,20 @@ final class GuildNetwork {
          player.getInventory().setChanged();
          player.inventoryMenu.broadcastChanges();
          player.containerMenu.broadcastChanges();
+         if (totalMoved == 0) {
+            player.inventoryMenu.sendAllDataToRemote();
+         }
       }
       if (totalMoved > 0 && touchedVault) {
          storage.saveGuild(guild);
          syncGuildMembers(player.getServer(), guild, storage);
+         String actorName = player.getGameProfile().getName();
+         if (totalDeposited > 0) {
+            queueVaultItemNotification(guild, player.getUUID(), actorName, true, totalDeposited, itemComp, itemKey);
+         }
+         if (totalWithdrawn > 0) {
+            queueVaultItemNotification(guild, player.getUUID(), actorName, false, totalWithdrawn, itemComp, itemKey);
+         }
       } else {
          sync(player, player.getServer(), storage);
       }
@@ -739,7 +1013,9 @@ final class GuildNetwork {
       boolean touchedPlayer = "PLAYER".equals(dstType);
       boolean touchedVault = "VAULT".equals(dstType);
       int netVaultDelta = 0; // >0 deposited into vault, <0 withdrawn from vault
-      String itemName = "";
+      Component itemComp = Component.empty();
+      String itemToken = "";
+      String itemKey = "";
 
       synchronized (guild) {
          NonNullList<ItemStack> vault = guild.getVault();
@@ -750,7 +1026,9 @@ final class GuildNetwork {
          }
 
          ItemStack template = dst.copy();
-         itemName = template.getHoverName().getString();
+         itemComp = itemDisplayComponent(template);
+         itemToken = itemLogToken(template);
+         itemKey = itemNotificationKey(template);
          int totalBefore = countMatchingItems(player, vault, template);
          ItemStack[] snap = snapshotContainer(player, vault);
          int needed = dst.getMaxStackSize() - dst.getCount();
@@ -790,9 +1068,9 @@ final class GuildNetwork {
             touchedPlayer = true;
             touchedVault = true;
          } else if (netVaultDelta > 0) {
-            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), netVaultDelta + "x " + itemName, player.getGameProfile().getName()));
+            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), netVaultDelta + "x " + itemToken, player.getGameProfile().getName()));
          } else if (netVaultDelta < 0) {
-            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), (-netVaultDelta) + "x " + itemName, player.getGameProfile().getName()));
+            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), (-netVaultDelta) + "x " + itemToken, player.getGameProfile().getName()));
          }
       }
 
@@ -800,10 +1078,19 @@ final class GuildNetwork {
          player.getInventory().setChanged();
          player.inventoryMenu.broadcastChanges();
          player.containerMenu.broadcastChanges();
+         if (netVaultDelta == 0) {
+            player.inventoryMenu.sendAllDataToRemote();
+         }
       }
       if (touchedVault) {
          storage.saveGuild(guild);
          syncGuildMembers(player.getServer(), guild, storage);
+         String actorName = player.getGameProfile().getName();
+         if (netVaultDelta > 0) {
+            queueVaultItemNotification(guild, player.getUUID(), actorName, true, netVaultDelta, itemComp, itemKey);
+         } else if (netVaultDelta < 0) {
+            queueVaultItemNotification(guild, player.getUUID(), actorName, false, -netVaultDelta, itemComp, itemKey);
+         }
       } else {
          sync(player, player.getServer(), storage);
       }
@@ -835,7 +1122,9 @@ final class GuildNetwork {
 
       String dstType = "PLAYER".equals(srcType) ? "VAULT" : "PLAYER";
       int totalMoved = 0;
-      String itemName = "";
+      Component itemComp = Component.empty();
+      String itemToken = "";
+      String itemKey = "";
       synchronized (guild) {
          NonNullList<ItemStack> vault = guild.getVault();
          ItemStack ref = getSlotStack(player, vault, refType, refSlot);
@@ -844,7 +1133,9 @@ final class GuildNetwork {
             return;
          }
          ItemStack template = ref.copy();
-         itemName = template.getHoverName().getString();
+         itemComp = itemDisplayComponent(template);
+         itemToken = itemLogToken(template);
+         itemKey = itemNotificationKey(template);
          int limit = "PLAYER".equals(srcType) ? 36 : 27;
          int matchingSlots = 0;
          for (int i = 0; i < limit; i++) {
@@ -883,7 +1174,7 @@ final class GuildNetwork {
             totalMoved = 0;
          } else if (totalMoved > 0) {
             String actType = "VAULT".equals(dstType) ? "ITEM_DEPOSITED" : "ITEM_WITHDRAWN";
-            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), actType, player.getUUID(), totalMoved + "x " + itemName, player.getGameProfile().getName()));
+            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), actType, player.getUUID(), totalMoved + "x " + itemToken, player.getGameProfile().getName()));
          }
       }
 
@@ -892,6 +1183,17 @@ final class GuildNetwork {
       player.containerMenu.broadcastChanges();
       storage.saveGuild(guild);
       syncGuildMembers(player.getServer(), guild, storage);
+      if (totalMoved > 0) {
+         queueVaultItemNotification(
+            guild,
+            player.getUUID(),
+            player.getGameProfile().getName(),
+            "VAULT".equals(dstType),
+            totalMoved,
+            itemComp,
+            itemKey
+         );
+      }
    }
 
    private static void handleVaultHotbarSwap(ServerPlayer player, GuildStorage storage, GuildStorage.Guild guild, String argument) {
@@ -923,6 +1225,8 @@ final class GuildNetwork {
       }
 
       boolean changedVault = false;
+      List<VaultNotice> hotbarNotifications = new ArrayList<>();
+      String actorName = player.getGameProfile().getName();
       synchronized (guild) {
          NonNullList<ItemStack> vault = guild.getVault();
          ItemStack a = getSlotStack(player, vault, targetType, targetSlot);
@@ -946,6 +1250,7 @@ final class GuildNetwork {
             player.getInventory().setChanged();
             player.inventoryMenu.broadcastChanges();
             player.containerMenu.broadcastChanges();
+            player.inventoryMenu.sendAllDataToRemote();
             sync(player, player.getServer(), storage);
             return;
          }
@@ -953,10 +1258,12 @@ final class GuildNetwork {
          if ("VAULT".equals(targetType)) {
             changedVault = true;
             if (!bCopy.isEmpty()) {
-               guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), bCopy.getCount() + "x " + bCopy.getHoverName().getString(), player.getGameProfile().getName()));
+               guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_DEPOSITED", player.getUUID(), bCopy.getCount() + "x " + itemLogToken(bCopy), actorName));
+               hotbarNotifications.add(new VaultNotice(true, bCopy.getCount(), itemDisplayComponent(bCopy), itemNotificationKey(bCopy)));
             }
             if (!aCopy.isEmpty()) {
-               guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), aCopy.getCount() + "x " + aCopy.getHoverName().getString(), player.getGameProfile().getName()));
+               guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), aCopy.getCount() + "x " + itemLogToken(aCopy), actorName));
+               hotbarNotifications.add(new VaultNotice(false, aCopy.getCount(), itemDisplayComponent(aCopy), itemNotificationKey(aCopy)));
             }
          }
       }
@@ -964,9 +1271,13 @@ final class GuildNetwork {
       player.getInventory().setChanged();
       player.inventoryMenu.broadcastChanges();
       player.containerMenu.broadcastChanges();
+      player.inventoryMenu.sendAllDataToRemote();
       if (changedVault) {
          storage.saveGuild(guild);
          syncGuildMembers(player.getServer(), guild, storage);
+         for (VaultNotice note : hotbarNotifications) {
+            queueVaultItemNotification(guild, player.getUUID(), actorName, note.deposited(), note.count(), note.itemComp(), note.itemKey());
+         }
       } else {
          sync(player, player.getServer(), storage);
       }
@@ -990,7 +1301,7 @@ final class GuildNetwork {
          sync(player, player.getServer(), storage);
          return;
       }
-      boolean throwAll = "1".equals(parts[2]);
+      String mode = parts[2];
       if (!isValidVaultContainerSlot(targetType, targetSlot)) {
          sync(player, player.getServer(), storage);
          return;
@@ -1005,13 +1316,25 @@ final class GuildNetwork {
             sync(player, player.getServer(), storage);
             return;
          }
-         int count = throwAll ? src.getCount() : 1;
+         int count;
+         if ("1".equals(mode)) {
+            count = src.getCount();
+         } else if (mode.startsWith("C:")) {
+            int parsedCount = 1;
+            try {
+               parsedCount = Integer.parseInt(mode.substring(2));
+            } catch (NumberFormatException ignored) {
+            }
+            count = Math.max(1, Math.min(src.getCount(), parsedCount));
+         } else {
+            count = 1;
+         }
          dropped = src.copyWithCount(count);
          ItemStack rem = src.getCount() > count ? src.copyWithCount(src.getCount() - count) : ItemStack.EMPTY;
          setSlotStack(player, vault, targetType, targetSlot, rem);
 
          if (touchedVault) {
-            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), count + "x " + dropped.getHoverName().getString(), player.getGameProfile().getName()));
+            guild.activityLog.add(new GuildStorage.Activity(LOG_TIME.format(Instant.now()), "ITEM_WITHDRAWN", player.getUUID(), count + "x " + itemLogToken(dropped), player.getGameProfile().getName()));
          }
       }
 
@@ -1024,6 +1347,17 @@ final class GuildNetwork {
       if (touchedVault) {
          storage.saveGuild(guild);
          syncGuildMembers(player.getServer(), guild, storage);
+         if (!dropped.isEmpty()) {
+            queueVaultItemNotification(
+               guild,
+               player.getUUID(),
+               player.getGameProfile().getName(),
+               false,
+               dropped.getCount(),
+               itemDisplayComponent(dropped),
+               itemNotificationKey(dropped)
+            );
+         }
       } else {
          sync(player, player.getServer(), storage);
       }
@@ -1047,6 +1381,8 @@ final class GuildNetwork {
             handleVaultHotbarSwap(player, storage, guild, payload.argument());
          } else if ("VAULT_THROW".equals(payload.action())) {
             handleVaultThrow(player, storage, guild, payload.argument());
+         } else if ("VAULT_CLOSE".equals(payload.action())) {
+            flushVaultNotificationsForPlayer(player.getServer(), player.getUUID());
          } else if ("DECLINE".equals(payload.action())) {
             storage.index().invitations.remove(player.getUUID().toString());
             storage.save();
@@ -1226,6 +1562,7 @@ final class GuildNetwork {
                               );
                         }
 
+                        pcManager.noteActor(guild.guildId, player);
                         pcManager.markDirty(guild.guildId);
                         storage.save();
                      }
@@ -1294,6 +1631,48 @@ final class GuildNetwork {
                      );
                   storage.save();
                   syncAll(player.getServer());
+                  broadcastGuildNotification(player.getServer(), guild, player.getGameProfile().getName() + " agregó el waypoint " + wpName + " al gremio.");
+               }
+            } else if ("WAYPOINT_DELETE".equals(payload.action())) {
+               if (guild != null && !guild.disbanded) {
+                  String target = payload.argument() == null ? "" : payload.argument().trim();
+                  GuildStorage.Waypoint found = null;
+                  for (GuildStorage.Waypoint wp : guild.waypoints) {
+                     if (wp.waypointId != null && wp.waypointId.equals(target)) {
+                        found = wp;
+                        break;
+                     }
+                  }
+                  if (found == null) {
+                     for (GuildStorage.Waypoint wp : guild.waypoints) {
+                        if (wp.name != null && wp.name.equalsIgnoreCase(target)) {
+                           found = wp;
+                           break;
+                        }
+                     }
+                  }
+                  if (found == null) {
+                     player.sendSystemMessage(Component.literal("Waypoint no encontrado."));
+                  } else {
+                     boolean isAdmin = hasGuildRole(guild, player, "LEADER", "OFFICER");
+                     boolean isOwner = found.ownerUuid != null && found.ownerUuid.equals(player.getUUID().toString());
+                     boolean isSender = found.sharedBy != null && !found.sharedBy.isBlank()
+                        && found.sharedBy.equalsIgnoreCase(player.getGameProfile().getName());
+                     if (!isAdmin && !isOwner && !isSender) {
+                        player.sendSystemMessage(Component.literal("Solo lideres, oficiales o quien envió este waypoint pueden eliminarlo."));
+                     } else {
+                        guild.waypoints.remove(found);
+                        guild.activityLog
+                           .add(
+                              new GuildStorage.Activity(
+                                 LOG_TIME.format(Instant.now()), "WAYPOINT_DELETED", player.getUUID(), found.name, player.getGameProfile().getName()
+                              )
+                           );
+                        storage.save();
+                        syncAll(player.getServer());
+                        player.sendSystemMessage(Component.literal("Waypoint eliminado: " + found.name));
+                     }
+                  }
                }
             } else {
                String command = commandFor(payload);
@@ -1373,6 +1752,9 @@ final class GuildNetwork {
                   );
                storage.save();
                syncAll(player.getServer());
+               if (waypoint.shared) {
+                  broadcastGuildNotification(player.getServer(), guild, player.getGameProfile().getName() + " agregó el waypoint " + payload.name() + " al gremio.");
+               }
             }
          } else {
             player.sendSystemMessage(Component.literal("Waypoint Xaero invalido o acceso denegado."));
@@ -1484,8 +1866,8 @@ final class GuildNetwork {
          case "DEBUG_COOLDOWN_CLEARED" -> actor + " quitó el cooldown (debug) de " + firstWord(details);
          case "DEBUG_COOLDOWN_ADDED" -> actor + " añadió cooldown (debug): " + details;
          case "DEBUG_COOLDOWN_SUBTRACTED" -> actor + " restó cooldown (debug): " + details;
-         case "MONEY_DEPOSITED" -> actor + " depositó " + details + " $";
-         case "MONEY_WITHDRAWN" -> actor + " retiró " + details + " $";
+         case "MONEY_DEPOSITED" -> actor + " depositó " + details + " $ en el banco";
+         case "MONEY_WITHDRAWN" -> actor + " sacó " + details + " $ del banco";
          case "POKEMON_DEPOSITED" -> {
             String clean = stripUuidAndData(details);
             String dataSuffix = details.contains("§DATA:") ? " §DATA:" + details.substring(details.indexOf("§DATA:") + 6) + " §END" : "";

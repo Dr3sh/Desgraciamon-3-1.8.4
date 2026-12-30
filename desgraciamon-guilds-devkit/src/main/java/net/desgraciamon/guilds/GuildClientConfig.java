@@ -14,6 +14,19 @@ public final class GuildClientConfig {
    public static boolean showSynergyInInventory = false;
    public static boolean showSynergyHud = false;
    public static boolean showSynergyActionBar = true;
+   public static int uiSoundVolume = 50;
+
+   public static int getUiSoundVolume() {
+      return Math.max(0, Math.min(100, uiSoundVolume));
+   }
+
+   public static void setUiSoundVolume(int percent) {
+      int clamped = Math.max(0, Math.min(100, percent));
+      if (uiSoundVolume != clamped) {
+         uiSoundVolume = clamped;
+         save();
+      }
+   }
 
    public static boolean isSynergyBarEnabled() {
       return synergyBarMode != GuildClientConfig.SynergyBarMode.OFF;
@@ -75,11 +88,16 @@ public final class GuildClientConfig {
       } else {
          try (FileReader reader = new FileReader(FILE)) {
             GuildClientConfig.Data data = (GuildClientConfig.Data)GSON.fromJson(reader, GuildClientConfig.Data.class);
-            if (data != null && data.synergyBarMode != null) {
-               try {
-                  synergyBarMode = GuildClientConfig.SynergyBarMode.valueOf(data.synergyBarMode);
-               } catch (Exception var4) {
-                  synergyBarMode = GuildClientConfig.SynergyBarMode.CYCLE;
+            if (data != null) {
+               if (data.synergyBarMode != null) {
+                  try {
+                     synergyBarMode = GuildClientConfig.SynergyBarMode.valueOf(data.synergyBarMode);
+                  } catch (Exception var4) {
+                     synergyBarMode = GuildClientConfig.SynergyBarMode.CYCLE;
+                  }
+               }
+               if (data.uiSoundVolume != null) {
+                  uiSoundVolume = Math.max(0, Math.min(100, data.uiSoundVolume));
                }
             }
          } catch (Exception var6) {
@@ -94,6 +112,7 @@ public final class GuildClientConfig {
          try (FileWriter writer = new FileWriter(FILE)) {
             GuildClientConfig.Data data = new GuildClientConfig.Data();
             data.synergyBarMode = synergyBarMode.name();
+            data.uiSoundVolume = getUiSoundVolume();
             GSON.toJson(data, writer);
          }
       } catch (Exception var5) {
@@ -102,6 +121,7 @@ public final class GuildClientConfig {
 
    private static class Data {
       String synergyBarMode = GuildClientConfig.SynergyBarMode.CYCLE.name();
+      Integer uiSoundVolume = 50;
    }
 
    public static enum SynergyBarMode {

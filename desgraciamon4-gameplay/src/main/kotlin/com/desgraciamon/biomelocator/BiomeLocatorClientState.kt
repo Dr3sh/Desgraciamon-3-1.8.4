@@ -16,11 +16,14 @@ object BiomeLocatorClientState {
     var unlockedBiomes: MutableSet<String> = mutableSetOf()
     var visitedDimensions: MutableSet<String> = mutableSetOf("overworld")
     var allBiomes: List<BiomeLocatorPackets.BiomeEntryData> = emptyList()
+    var coordinateHistory: List<BiomeLocatorPackets.BiomeCoordRecord> = emptyList()
     var activeTrackedBiome: String? = null
 
     // Navigation tracking
     var navTargetX: Int = 0
+    var navTargetY: Int = 64
     var navTargetZ: Int = 0
+    var navDimension: String = "overworld"
     var navBiomeName: String = ""
     var navStatus: String = "STOPPED" // "SEARCHING", "FOUND", "NOT_FOUND", "STOPPED", "REACHED"
     var navLastUpdatedMs: Long = 0L
@@ -41,7 +44,11 @@ object BiomeLocatorClientState {
         unlockedBiomes = payload.unlockedBiomes.toMutableSet()
         visitedDimensions = payload.visitedDimensions.toMutableSet()
         allBiomes = payload.biomes
+        coordinateHistory = payload.coordinateHistory
         activeTrackedBiome = payload.activeTrackedBiome
+        if (payload.activeTrackedBiome == null && navStatus == "SEARCHING") {
+            navStatus = "STOPPED"
+        }
 
         val screen = Minecraft.getInstance().screen
         if (screen is BiomeLocatorScreen) {
@@ -72,7 +79,9 @@ object BiomeLocatorClientState {
     fun handleNav(payload: BiomeLocatorPackets.S2CNavPayload) {
         navBiomeName = payload.biomeName
         navTargetX = payload.targetX
+        navTargetY = payload.targetY
         navTargetZ = payload.targetZ
+        navDimension = payload.dimension
         navStatus = payload.status
         navLastUpdatedMs = System.currentTimeMillis()
 
@@ -110,6 +119,15 @@ object BiomeLocatorClientState {
 
     fun requestTrackAnother(biomeId: String) {
         ClientPlayNetworking.send(BiomeLocatorPackets.C2SActionPayload("TRACK_ANOTHER", biomeId))
+    }
+
+    fun requestTrackCoords(record: BiomeLocatorPackets.BiomeCoordRecord) {
+        ClientPlayNetworking.send(
+            BiomeLocatorPackets.C2SActionPayload(
+                "TRACK_COORDS",
+                "${record.biomeId}|${record.x}|${record.y}|${record.z}|${record.dimension}"
+            )
+        )
     }
 
     fun requestStop() {

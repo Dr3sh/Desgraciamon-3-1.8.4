@@ -25,6 +25,7 @@ class BadgesMod : ModInitializer {
 
         TextCatalog.load()
         BadgeNetwork.registerCommon()
+        AutoBadgeManager.registerSharedServices()
         net.fabricmc.loader.api.FabricLoader.getInstance().objectShare.put(
             "desgraciamon:has_badge",
             java.util.function.BiPredicate<java.util.UUID, String> { uuid, badgeId ->
@@ -34,9 +35,14 @@ class BadgesMod : ModInitializer {
 
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register { server ->
             BadgeData.initForServer(server)
+            AutoBadgeManager.initForServer(server)
             GymDefeatListener.init(server)
         }
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTED.register { server ->
+            AutoBadgeManager.onServerStarted(server)
+        }
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register {
+            AutoBadgeManager.resetServer()
             BadgeData.save()
             BadgeData.resetServer()
         }
@@ -45,20 +51,24 @@ class BadgesMod : ModInitializer {
             server.execute {
                 AdminAuth.onPlayerJoin(server, handler.player)
                 GymDefeatListener.onPlayerJoin(handler.player)
-                BadgeNetwork.syncAll(server)
+                AutoBadgeManager.onPlayerJoin(server, handler.player)
+                // Only send badge PNGs to the joining player instead of re-sending to everyone online
+                BadgeNetwork.syncAll(server, includeIcons = false)
+                BadgeNetwork.syncIconsPlayer(handler.player)
                 BadgeNetwork.syncHitosPlayer(handler.player)
             }
         }
         ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
             server.execute {
                 AdminAuth.onPlayerDisconnect(handler.player.uuid)
-                BadgeNetwork.syncAll(server)
+                BadgeNetwork.syncAll(server, includeIcons = false)
             }
         }
 
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             TextsPreviewCommand.register(dispatcher)
             SpawnCommand.register(dispatcher)
+            PlayerProfileCommand.register(dispatcher)
             registerCommands(dispatcher)
         }
 
@@ -216,11 +226,50 @@ class BadgesMod : ModInitializer {
                 .then(Commands.literal("recargar").executes { ctx ->
                     TextCatalog.reload()
                     BadgeData.load()
+                    val autoReport = AutoBadgeManager.reloadConfig()
                     val (_, emojiCount) = com.desgraciamon.serverassets.ServerAssetsManager.reloadAndSync(ctx.source.server)
                     BadgeNetwork.syncAll(ctx.source.server)
-                    ctx.source.sendSuccess({ Component.literal("§aCatálogo, datos de insignias y §f$emojiCount §aemojis recargados y sincronizados.") }, true)
+                    ctx.source.sendSuccess({
+                        Component.literal("§aCatálogo, datos, §f${autoReport.totalRules} §areglas automáticas y §f$emojiCount §aemojis recargados y sincronizados.")
+                    }, true)
+                    if (autoReport.unknownBadgeIds.isNotEmpty()) {
+                        ctx.source.sendSuccess({
+                            Component.literal("§e[Insignias] Aviso: estos IDs en auto_badges.json no existen en el catálogo: §c${autoReport.unknownBadgeIds.joinToString(", ")}")
+                        }, false)
+                    }
                     1
                 })
+                .then(Commands.literal("sincronizar").executes { ctx ->
+                    val summary = AutoBadgeManager.syncAllPlayers(ctx.source.server, notify = false)
+                    val extra = if (!AutoBadgeManager.autoGrantEnabled) " §e(otorgamiento automático DESACTIVADO; solo se actualizaron contadores)" else ""
+                    ctx.source.sendSuccess({
+                        Component.literal("§a[Insignias] Sincronización completada: §f${summary.playersScanned} §ajugadores escaneados, §f${summary.badgesGranted} §ainsignias otorgadas, §f${summary.badgesRevoked} §arevocadas.$extra")
+                    }, true)
+                    1
+                })
+                .then(Commands.literal("auto")
+                    .executes { ctx ->
+                        val state = if (AutoBadgeManager.autoGrantEnabled) "§aACTIVADO" else "§cDESACTIVADO"
+                        ctx.source.sendSuccess({
+                            Component.literal("§e[Insignias] Otorgamiento automático de insignias: $state§e. Usa §f/insignias admin auto activar§e o §fdesactivar§e.")
+                        }, false)
+                        1
+                    }
+                    .then(Commands.literal("activar").executes { ctx ->
+                        AutoBadgeManager.setAutoGrantEnabled(true)
+                        ctx.source.sendSuccess({
+                            Component.literal("§a[Insignias] Otorgamiento automático de insignias ACTIVADO. Puedes usar §f/insignias admin sincronizar §apara poner al día a todos.")
+                        }, true)
+                        1
+                    })
+                    .then(Commands.literal("desactivar").executes { ctx ->
+                        AutoBadgeManager.setAutoGrantEnabled(false)
+                        ctx.source.sendSuccess({
+                            Component.literal("§c[Insignias] Otorgamiento automático de insignias DESACTIVADO. Las estadísticas de /perfil seguirán actualizándose.")
+                        }, true)
+                        1
+                    })
+                )
             )
 
         dispatcher.register(root)
@@ -338,16 +387,6 @@ class BadgesMod : ModInitializer {
                     ServerPlayNetworking.send(player, com.desgraciamon.announcements.OpenAdminScreenPayload("hitos"))
                     1
                 }
-                .then(Commands.literal("editor").executes { ctx ->
-                    val player = ctx.source.playerOrException
-                    if (!AdminAuth.isAdminModeActive(player)) {
-                        ctx.source.sendFailure(Component.literal("§cDebes activar el modo admin primero usando §e/modoadmin§c."))
-                        return@executes 0
-                    }
-                    BadgeNetwork.syncHitosPlayer(player)
-                    ServerPlayNetworking.send(player, com.desgraciamon.announcements.OpenAdminScreenPayload("hitos"))
-                    1
-                })
                 .then(Commands.literal("dia1")
                     .then(Commands.argument("fecha", StringArgumentType.string()).executes { ctx ->
                         val fecha = StringArgumentType.getString(ctx, "fecha")

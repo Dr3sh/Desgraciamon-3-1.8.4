@@ -1,0 +1,127 @@
+name: Release
+
+# Publishes to Modrinth and CurseForge whenever a tag matching v* is pushed (e.g. v1.2.1). Only the
+# version nodes actually ready to ship are built here - see each build script's own `readyToPublish`
+# check (build.gradle.kts for NeoForge, build.fabric.gradle.kts for Fabric 1.21.1) for the current
+# list and the reasoning behind it. Nothing in this workflow runs on a normal push/PR - a plain
+# `./gradlew :<node>:build` locally never sets MODRINTH_TOKEN/CURSEFORGE_TOKEN, so those Gradle
+# plugin blocks stay fully inert outside of this workflow too.
+#
+# One-time setup before this can actually publish anything (until then, every run fails fast with a
+# clear error instead of silently doing nothing):
+#   1. Create the mod's listing on https://modrinth.com and https://curseforge.com (if not done yet).
+#   2. Set two repo variables (Settings -> Secrets and variables -> Actions -> Variables):
+#        modrinth_project_id   - the Modrinth project's slug or id
+#        curseforge_project_id - the CurseForge project's numeric id
+#   3. Set two repo secrets (same page, Secrets tab):
+#        MODRINTH_TOKEN   - a Modrinth personal access token with "Create versions" scope
+#        CURSEFORGE_TOKEN - a CurseForge API token (My Profile -> API Tokens on curseforge.com)
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  publish:
+    strategy:
+      # One node's failure (e.g. a rejected upload) shouldn't cancel the others mid-flight - each
+      # node publishes to its own, independent Modrinth/CurseForge file.
+      fail-fast: false
+      matrix:
+        include:
+          # java here is the DAEMON's own JVM (what runs Gradle/the plugins, incl. the stonecutter
+          # plugin itself, which requires 21+ regardless of any node's own compile target) - not the
+          # node's actual bytecode target, which java.toolchain.languageVersion in each build script
+          # already selects separately via Gradle's own toolchain auto-provisioning.
+          #
+          # 1.20.4 deliberately absent - the user decided to stop maintaining that target (2026-09-03);
+          # it's no longer published here even though the subproject itself is still in the build.
+          - node: 1.21.1
+            java: 21
+          - node: 1.21.1-fabric
+            java: 21
+          - node: 26.1
+            java: 25
+          - node: 26.1-fabric
+            java: 25
+          - node: 1.21.10
+            java: 21
+          - node: 1.20.1
+            java: 21
+          - node: 26.2-fabric
+            java: 25
+          - node: 26.3-fabric
+            java: 25
+          - node: 26.2
+            java: 25
+          - node: 26.3
+            java: 25
+    # Ubuntu, not Windows, despite gradlew.bat being what's used everywhere in local dev docs - the
+    # build itself has no Windows-specific paths/tooling (confirmed: every gameDirectory/runDir path
+    # in the build scripts is a plain forward-slash-relative project.file(...), nothing OS-specific),
+    # and Ubuntu runners are both faster and cheaper on GitHub Actions minutes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # gradlew's executable bit is tracked in git (fixed for real in the same commit that added this
+      # line), but this is cheap insurance against it getting lost again by a future Windows-only git
+      # checkout/commit that doesn't preserve the mode bit.
+      - run: chmod +x gradlew
+
+      - name: Derive release type from the tag (a "-beta"/"-alpha" suffix, e.g. v1.3.1-beta.1)
+        id: release_type
+        run: |
+          if [[ "${{ github.ref_name }}" == *-beta* ]]; then
+            echo "value=beta" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.ref_name }}" == *-alpha* ]]; then
+            echo "value=alpha" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=release" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and publish ${{ matrix.node }}
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          RELEASE_CHANGELOG: ${{ github.event.head_commit.message }}
+          RELEASE_TYPE: ${{ steps.release_type.outputs.value }}
+        # --no-configuration-cache: the first real release run hit two separate configuration-cache
+        # incompatibilities - Minotaur's modrinth task warned about "Task.project ... unsupported with
+        # the configuration cache" (didn't hard-fail there, but no guarantee it won't on another node),
+        # and Fabric Loom's remapJar HARD-FAILED trying to serialize on 1.21.1-fabric ("error writing
+        # value of type DefaultProperty"). A CI runner gets zero benefit from configuration caching
+        # anyway (every run is a fresh checkout, nothing to reuse a cache entry against), so disabling
+        # it outright here avoids the whole class of problem instead of chasing each one individually.
+        #
+        # --configure-on-demand: without it, remapJar crashed a SECOND, different way even with the
+        # config cache off ("LoomGradleExtensionImpl_Decorated cannot be cast to ... LoomGradleExtension")
+        # - reproduced locally: settings.gradle.kts registers all 9 Stonecutter nodes unconditionally, so
+        # a plain build eagerly configures 1.21.1-fabric (Fabric Loom 1.10.5, plugin id "fabric-loom")
+        # AND 26.1-fabric/26.2-fabric (Loom 1.17.20, plugin id "net.fabricmc.fabric-loom") in the same
+        # JVM, and something in Loom's own extension/service wiring cross-contaminates between the two
+        # plugin classloaders once both are loaded. --configure-on-demand only configures the subprojects
+        # actually needed for the requested task, sidestepping the conflict entirely - confirmed live,
+        # :1.21.1-fabric:remapJar alone reproduces the crash without it and succeeds with it.
+        #
+        # assemble, not build, and -x test -x compileTestJava on top - a release should package and
+        # publish, not re-run the full test suite (that's tracked separately, not this workflow's job).
+        # Also not just a stylistic preference here: :26.1:build hit 40 real test failures (Mockito vs.
+        # Java 25 - Mockito 5.11.0 predates Java 25 support), and even :1.21.1-fabric:assemble alone
+        # still pulls in compileTestJava (confirmed via --dry-run - it's wired into assemble's own task
+        # graph here, not just build's), which fails independently on stale generated test sources
+        # referencing since-changed APIs (FeatureFlag.CALLS.permission, PlayerPhoneState#serializeNBT) -
+        # a real, separate bug, not something to paper over by guessing a fix under release-day pressure.
+        run: |
+          ./gradlew ":${{ matrix.node }}:assemble" ":${{ matrix.node }}:modrinth" ":${{ matrix.node }}:publishCurseForge" \
+            --configure-on-demand -x test -x compileTestJava \
+            "-Pmodrinth_project_id=${{ vars.modrinth_project_id }}" \
+            "-Pcurseforge_project_id=${{ vars.curseforge_project_id }}" \
+            --no-configuration-cache --console=plain

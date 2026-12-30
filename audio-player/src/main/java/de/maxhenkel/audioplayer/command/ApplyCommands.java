@@ -52,16 +52,12 @@ public class ApplyCommands {
 
     @RequiresPermission("audioplayer.apply")
     @Command("apply")
-    @Command("musicdisc")
-    @Command("goathorn")
     public void apply(CommandContext<CommandSourceStack> context, @Name("sound_id") UUID sound, @OptionalArgument @Name("range") @Min("1") Float range, @OptionalArgument @Name("custom_name") String customName) throws CommandSyntaxException {
         apply(context, new CustomSound(sound, range, null, false), customName);
     }
 
     @RequiresPermission("audioplayer.apply")
     @Command("apply")
-    @Command("musicdisc")
-    @Command("goathorn")
     public void apply(CommandContext<CommandSourceStack> context, @Name("sound_id") UUID sound, @OptionalArgument @Name("custom_name") String customName) throws CommandSyntaxException {
         apply(context, new CustomSound(sound, null,null, false), customName);
     }

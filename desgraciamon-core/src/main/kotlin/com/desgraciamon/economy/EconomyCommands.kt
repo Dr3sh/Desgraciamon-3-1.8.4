@@ -202,20 +202,6 @@ object EconomyCommands {
                         }
                     )
                 )
-                .then(Commands.literal("horas_reinicio")
-                    .then(Commands.argument("horas", IntegerArgumentType.integer(1, 720))
-                        .executes { ctx ->
-                            val hours = IntegerArgumentType.getInteger(ctx, "horas")
-                            val days = (hours / 24).coerceIn(1, 30)
-                            MarketStore.config.resetIntervalHours = hours
-                            MarketStore.config.resetIntervalDays = days
-                            MarketStore.saveConfig()
-                            MarketSyncServer.broadcastSync(ctx.source.server)
-                            ctx.source.sendSuccess({ Component.literal("§aIntervalo de reseteo automatico de economia configurado a §e$hours horas ($days día(s))§a.") }, true)
-                            1
-                        }
-                    )
-                )
                 .then(Commands.literal("bono_alza")
                     .then(Commands.argument("porcentaje", DoubleArgumentType.doubleArg(5.0, 200.0))
                         .executes { ctx ->
@@ -233,84 +219,89 @@ object EconomyCommands {
             .then(Commands.literal("vendedor")
                 .executes { ctx ->
                     val player = ctx.source.playerOrException
+                    val name = BuilderMerchantSpawner.config.vendorName
                     val success = BuilderMerchantSpawner.spawn(player, noAi = true)
                     if (success) {
-                        ctx.source.sendSuccess({ Component.literal("§aMaestro Constructor spawneado correctamente.") }, true)
+                        ctx.source.sendSuccess({ Component.literal("§a$name spawneado correctamente.") }, true)
                         1
                     } else {
-                        ctx.source.sendFailure(Component.literal("§cError al spawnear el Maestro Constructor."))
+                        ctx.source.sendFailure(Component.literal("§cError al spawnear $name."))
                         0
                     }
                 }
                 .then(Commands.literal("movil").executes { ctx ->
                     val player = ctx.source.playerOrException
+                    val name = BuilderMerchantSpawner.config.vendorName
                     val success = BuilderMerchantSpawner.spawn(player, noAi = false)
                     if (success) {
-                        ctx.source.sendSuccess({ Component.literal("§aMaestro Constructor (con movimiento) spawneado correctamente.") }, true)
+                        ctx.source.sendSuccess({ Component.literal("§a$name (con movimiento) spawneado correctamente.") }, true)
                         1
                     } else {
-                        ctx.source.sendFailure(Component.literal("§cError al spawnear el Maestro Constructor."))
+                        ctx.source.sendFailure(Component.literal("§cError al spawnear $name."))
                         0
                     }
                 })
+                .then(Commands.literal("nombre")
+                    .then(Commands.argument("nombre", StringArgumentType.greedyString())
+                        .executes { ctx ->
+                            val newName = StringArgumentType.getString(ctx, "nombre").trim()
+                            if (newName.isBlank()) {
+                                ctx.source.sendFailure(Component.literal("§cEl nombre no puede estar vacío."))
+                                return@executes 0
+                            }
+                            BuilderMerchantSpawner.config.vendorName = newName
+                            BuilderMerchantSpawner.saveConfig()
+                            ctx.source.sendSuccess({ Component.literal("§aNombre del vendedor constructor cambiado a §e$newName§a.") }, true)
+                            1
+                        }
+                    )
+                )
                 .then(Commands.literal("recargar").executes { ctx ->
-                    val shop = BuilderMerchantSpawner.loadBuilderShop()
-                    ctx.source.sendSuccess({ Component.literal("§aTienda de construccion recargada (${shop.size} categorias).") }, true)
-                    1
-                })
-            )
-            .then(Commands.literal("banquero")
-                .executes { ctx ->
-                    val player = ctx.source.playerOrException
-                    val success = BuilderMerchantSpawner.spawn(player, noAi = true)
-                    if (success) {
-                        ctx.source.sendSuccess({ Component.literal("§aMaestro Constructor spawneado correctamente.") }, true)
-                        1
-                    } else {
-                        ctx.source.sendFailure(Component.literal("§cError al spawnear el Maestro Constructor."))
-                        0
-                    }
-                }
-                .then(Commands.literal("movil").executes { ctx ->
-                    val player = ctx.source.playerOrException
-                    val success = BuilderMerchantSpawner.spawn(player, noAi = false)
-                    if (success) {
-                        ctx.source.sendSuccess({ Component.literal("§aMaestro Constructor (con movimiento) spawneado correctamente.") }, true)
-                        1
-                    } else {
-                        ctx.source.sendFailure(Component.literal("§cError al spawnear el Maestro Constructor."))
-                        0
-                    }
-                })
-                .then(Commands.literal("recargar").executes { ctx ->
-                    val shop = BuilderMerchantSpawner.loadBuilderShop()
-                    ctx.source.sendSuccess({ Component.literal("§aTienda de construccion recargada (${shop.size} categorias).") }, true)
+                    val categories = BuilderMerchantSpawner.reloadBuilderShop()
+                    ctx.source.sendSuccess({ Component.literal("§aTienda de ${BuilderMerchantSpawner.config.vendorName} recargada ($categories categorias).") }, true)
                     1
                 })
             )
             .then(Commands.literal("vendedor_cartas")
                 .executes { ctx ->
                     val player = ctx.source.playerOrException
+                    val name = TcgMerchantManager.config.vendorName
                     val success = TcgMerchantManager.spawn(player, noAi = true)
                     if (success) {
-                        ctx.source.sendSuccess({ Component.literal("§aColeccionista TCG spawneado correctamente.") }, true)
+                        ctx.source.sendSuccess({ Component.literal("§a$name spawneado correctamente.") }, true)
                         1
                     } else {
-                        ctx.source.sendFailure(Component.literal("§cError al spawnear el Coleccionista TCG."))
+                        ctx.source.sendFailure(Component.literal("§cError al spawnear $name."))
                         0
                     }
                 }
                 .then(Commands.literal("movil").executes { ctx ->
                     val player = ctx.source.playerOrException
+                    val name = TcgMerchantManager.config.vendorName
                     val success = TcgMerchantManager.spawn(player, noAi = false)
                     if (success) {
-                        ctx.source.sendSuccess({ Component.literal("§aColeccionista TCG (con movimiento) spawneado correctamente.") }, true)
+                        ctx.source.sendSuccess({ Component.literal("§a$name (con movimiento) spawneado correctamente.") }, true)
                         1
                     } else {
-                        ctx.source.sendFailure(Component.literal("§cError al spawnear el Coleccionista TCG."))
+                        ctx.source.sendFailure(Component.literal("§cError al spawnear $name."))
                         0
                     }
                 })
+                .then(Commands.literal("nombre")
+                    .then(Commands.argument("nombre", StringArgumentType.greedyString())
+                        .executes { ctx ->
+                            val newName = StringArgumentType.getString(ctx, "nombre").trim()
+                            if (newName.isBlank()) {
+                                ctx.source.sendFailure(Component.literal("§cEl nombre no puede estar vacío."))
+                                return@executes 0
+                            }
+                            TcgMerchantManager.config.vendorName = newName
+                            TcgMerchantManager.saveConfig()
+                            ctx.source.sendSuccess({ Component.literal("§aNombre del vendedor TCG cambiado a §e$newName§a.") }, true)
+                            1
+                        }
+                    )
+                )
                 .then(Commands.literal("rotar").executes { ctx ->
                     val summary = TcgMerchantManager.rotateNow(ctx.source.server, broadcast = true)
                     ctx.source.sendSuccess({ Component.literal("§aRotación TCG forzada.\n$summary") }, true)
@@ -328,7 +319,7 @@ object EconomyCommands {
                             TcgMerchantManager.saveConfig()
                             val nextFmt = TcgMerchantManager.formatTimestampVet(TcgMerchantManager.getNextRotationMs())
                             val remaining = TcgMerchantManager.formatDurationRemaining(TcgMerchantManager.getNextRotationMs() - System.currentTimeMillis())
-                            ctx.source.sendSuccess({ Component.literal("§aIntervalo de rotación del Coleccionista TCG configurado a §ecada $hours hora(s) §7(próxima: §e$nextFmt§7, en $remaining).") }, true)
+                            ctx.source.sendSuccess({ Component.literal("§aIntervalo de rotación de ${TcgMerchantManager.config.vendorName} configurado a §ecada $hours hora(s) §7(próxima: §e$nextFmt§7, en $remaining).") }, true)
                             1
                         }
                     )
@@ -336,7 +327,7 @@ object EconomyCommands {
                 .then(Commands.literal("recargar").executes { ctx ->
                     TcgMerchantManager.loadConfig()
                     TcgMerchantManager.rotateNow(ctx.source.server, broadcast = false)
-                    ctx.source.sendSuccess({ Component.literal("§aConfiguración del Coleccionista TCG recargada y stock actualizado.") }, true)
+                    ctx.source.sendSuccess({ Component.literal("§aConfiguración de ${TcgMerchantManager.config.vendorName} recargada y stock actualizado.") }, true)
                     1
                 })
             )
@@ -350,40 +341,9 @@ object EconomyCommands {
                 }
             )
 
-        val vendedorBloquesCommand = Commands.literal("vendedor_bloques")
-            .requires { it.hasPermission(2) }
-            .executes { ctx ->
-                val player = ctx.source.playerOrException
-                val success = BuilderMerchantSpawner.spawn(player, noAi = true)
-                if (success) {
-                    ctx.source.sendSuccess({ Component.literal("§aMaestro Constructor spawneado correctamente.") }, true)
-                    1
-                } else {
-                    ctx.source.sendFailure(Component.literal("§cError al spawnear el Maestro Constructor."))
-                    0
-                }
-            }
-            .then(Commands.literal("movil").executes { ctx ->
-                val player = ctx.source.playerOrException
-                val success = BuilderMerchantSpawner.spawn(player, noAi = false)
-                if (success) {
-                    ctx.source.sendSuccess({ Component.literal("§aMaestro Constructor (con movimiento) spawneado correctamente.") }, true)
-                    1
-                } else {
-                    ctx.source.sendFailure(Component.literal("§cError al spawnear el Maestro Constructor."))
-                    0
-                }
-            })
-            .then(Commands.literal("recargar").executes { ctx ->
-                val shop = BuilderMerchantSpawner.loadBuilderShop()
-                ctx.source.sendSuccess({ Component.literal("§aTienda de construccion recargada (${shop.size} categorias).") }, true)
-                1
-            })
-
         dispatcher.register(sellCommand)
         dispatcher.register(marketCommand)
         dispatcher.register(economiaCommand)
-        dispatcher.register(vendedorBloquesCommand)
     }
 
     private enum class SellMode {

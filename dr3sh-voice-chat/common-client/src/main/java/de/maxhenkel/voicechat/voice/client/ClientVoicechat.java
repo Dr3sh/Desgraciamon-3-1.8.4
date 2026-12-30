@@ -61,6 +61,10 @@ public class ClientVoicechat {
     }
 
     public void connect(InitializationData data) throws Exception {
+        if (connection != null) {
+            connection.close();
+            connection = null;
+        }
         initializationData = data;
         Voicechat.LOGGER.info("Connecting to voice chat server: '{}:{}'", initializationData.getServerIP(), initializationData.getServerPort());
         connection = new ClientVoicechatConnection(this, initializationData);

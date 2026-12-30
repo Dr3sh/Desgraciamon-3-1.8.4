@@ -159,11 +159,15 @@ object RemoteAnimationsDownloader {
         }
 
         val config = loadConfig()
-        if (!config.enabled && !forced) return
+        if (!config.enabled && !forced) {
+            onSyncComplete?.invoke()
+            return
+        }
 
         val manifestUrl = config.manifestUrl.trim()
         if (manifestUrl.isBlank() || manifestUrl.contains("usuario/repo")) {
             logger.info("[RemoteAssets] manifestUrl no configurada o es plantilla predeterminada. Omitiendo descarga.")
+            onSyncComplete?.invoke()
             return
         }
 
@@ -260,17 +264,20 @@ object RemoteAnimationsDownloader {
                 }
                 saveCacheState(cacheState)
 
-                // 2. Determinar animaciones que necesitan descargarse (MP4 usa streaming directo por defecto)
+                // 2. Determinar animaciones que necesitan descargarse (MP4/WebM usa streaming directo por defecto)
                 val toDownload = remoteAnims.filter { entry ->
-                    val cleanUrl = entry.url.substringBefore('?').substringBefore('#').lowercase()
-                    if (cleanUrl.endsWith(".mp4")) {
+                    if (ScreenAnimationStorage.isVideoUrl(entry.url)) {
                         return@filter false
                     }
                     val cachedHash = cacheState.downloadedAnimations[entry.name]
                     val folder = animDir.resolve(entry.name)
                     val hasConfig = Files.exists(folder.resolve("animation.json"))
-                    val hasMp4 = hasMp4InFolder(folder) || Files.isRegularFile(animDir.resolve("${entry.name}.mp4"))
-                    val isFolderComplete = (Files.isDirectory(folder) && (hasConfig || hasMp4)) || Files.isRegularFile(animDir.resolve("${entry.name}.mp4"))
+                    val hasMp4 = hasMediaInFolder(folder, setOf("mp4", "webm", "mov")) ||
+                        listOf("mp4", "webm", "mov").any { Files.isRegularFile(animDir.resolve("${entry.name}.$it")) }
+                    val hasAnimImg = hasMediaInFolder(folder, setOf("webp", "apng", "gif")) ||
+                        listOf("webp", "apng", "gif").any { Files.isRegularFile(animDir.resolve("${entry.name}.$it")) }
+                    val isFolderComplete = (Files.isDirectory(folder) && (hasConfig || hasMp4 || hasAnimImg)) ||
+                        listOf("mp4", "webm", "mov", "webp", "apng", "gif").any { Files.isRegularFile(animDir.resolve("${entry.name}.$it")) }
                     !isFolderComplete || cachedHash != entry.hash
                 }
 
@@ -279,7 +286,6 @@ object RemoteAnimationsDownloader {
                     Status.message = "Assets al dia"
                     Status.percent = 100
                     finishStatus(delayMs = 1500)
-                    onSyncComplete?.invoke()
                     return
                 }
 
@@ -307,20 +313,24 @@ object RemoteAnimationsDownloader {
             Status.message = "Assets sincronizados con éxito"
             logger.info("[RemoteAssets] Sincronización completada exitosamente.")
             finishStatus(delayMs = 3000)
-            onSyncComplete?.invoke()
 
         } catch (e: Exception) {
             logger.error("[RemoteAssets] Excepción durante la sincronización remota", e)
             Status.message = "Error en descarga de assets"
             finishStatus(delayMs = 2500)
+        } finally {
+            onSyncComplete?.invoke()
         }
     }
 
-    private fun hasMp4InFolder(folder: Path): Boolean {
+    private fun hasMediaInFolder(folder: Path, extensions: Set<String>): Boolean {
         if (!Files.isDirectory(folder)) return false
         return runCatching {
             Files.list(folder).use { paths ->
-                paths.anyMatch { Files.isRegularFile(it) && it.fileName.toString().lowercase().endsWith(".mp4") }
+                paths.anyMatch {
+                    Files.isRegularFile(it) &&
+                        it.fileName.toString().substringAfterLast('.', "").lowercase() in extensions
+                }
             }
         }.getOrDefault(false)
     }
@@ -390,18 +400,50 @@ object RemoteAnimationsDownloader {
             }
             Files.createDirectories(targetFolder)
 
-            val cleanUrl = entry.url.substringBefore('?').substringBefore('#').lowercase()
+            val ext = entry.url.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
             val isMp4Header = headerBytes >= 8 &&
                 headerSample[4] == 'f'.code.toByte() &&
                 headerSample[5] == 't'.code.toByte() &&
                 headerSample[6] == 'y'.code.toByte() &&
                 headerSample[7] == 'p'.code.toByte()
+            val isWebmHeader = headerBytes >= 4 &&
+                headerSample[0] == 0x1A.toByte() &&
+                headerSample[1] == 0x45.toByte() &&
+                headerSample[2] == 0xDF.toByte() &&
+                headerSample[3] == 0xA3.toByte()
+            val isWebpHeader = headerBytes >= 12 &&
+                headerSample[0] == 'R'.code.toByte() && headerSample[1] == 'I'.code.toByte() &&
+                headerSample[2] == 'F'.code.toByte() && headerSample[3] == 'F'.code.toByte() &&
+                headerSample[8] == 'W'.code.toByte() && headerSample[9] == 'E'.code.toByte() &&
+                headerSample[10] == 'B'.code.toByte() && headerSample[11] == 'P'.code.toByte()
+            val isGifHeader = headerBytes >= 6 &&
+                headerSample[0] == 'G'.code.toByte() && headerSample[1] == 'I'.code.toByte() &&
+                headerSample[2] == 'F'.code.toByte() && headerSample[3] == '8'.code.toByte() &&
+                (headerSample[4] == '7'.code.toByte() || headerSample[4] == '9'.code.toByte()) &&
+                headerSample[5] == 'a'.code.toByte()
+            val isPngHeader = headerBytes >= 8 &&
+                headerSample[0] == 0x89.toByte() && headerSample[1] == 0x50.toByte() &&
+                headerSample[2] == 0x4E.toByte() && headerSample[3] == 0x47.toByte()
             val isZipHeader = headerBytes >= 2 && headerSample[0] == 'P'.code.toByte() && headerSample[1] == 'K'.code.toByte()
 
-            if (cleanUrl.endsWith(".mp4") || (isMp4Header && !isZipHeader)) {
+            val detectedVideoExt = when {
+                ext in setOf("mp4", "webm", "mov") -> ext
+                !isZipHeader && isMp4Header -> "mp4"
+                !isZipHeader && isWebmHeader -> "webm"
+                else -> null
+            }
+            val detectedAnimExt = when {
+                ext in setOf("webp", "apng", "gif") -> ext
+                !isZipHeader && isWebpHeader -> "webp"
+                !isZipHeader && isGifHeader -> "gif"
+                !isZipHeader && isPngHeader -> "apng"
+                else -> null
+            }
+
+            if (detectedVideoExt != null) {
                 Files.move(
                     tempFile,
-                    targetFolder.resolve("video.mp4"),
+                    targetFolder.resolve("video.$detectedVideoExt"),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING
                 )
                 val settingsFile = targetFolder.resolve("animation.json")
@@ -411,7 +453,21 @@ object RemoteAnimationsDownloader {
                         "{\n  \"fps\": 30,\n  \"scale\": 1.0,\n  \"fit\": \"rellenar\",\n  \"preload\": true\n}\n"
                     )
                 }
-                logger.info("[RemoteAssets] Descargado video MP4 '${entry.name}' en $targetFolder ($totalRead bytes)")
+                logger.info("[RemoteAssets] Descargado video $detectedVideoExt '${entry.name}' en $targetFolder ($totalRead bytes)")
+            } else if (detectedAnimExt != null) {
+                Files.move(
+                    tempFile,
+                    targetFolder.resolve("animation.$detectedAnimExt"),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+                val settingsFile = targetFolder.resolve("animation.json")
+                if (!Files.exists(settingsFile)) {
+                    Files.writeString(
+                        settingsFile,
+                        "{\n  \"fps\": 30,\n  \"scale\": 1.0,\n  \"fit\": \"rellenar\",\n  \"preload\": true\n}\n"
+                    )
+                }
+                logger.info("[RemoteAssets] Descargada imagen animada $detectedAnimExt '${entry.name}' en $targetFolder ($totalRead bytes)")
             } else {
                 ZipInputStream(BufferedInputStream(Files.newInputStream(tempFile), 16 * 1024)).use { zis ->
                     val copyBuf = ByteArray(16 * 1024)
@@ -437,7 +493,7 @@ object RemoteAnimationsDownloader {
                     }
                 }
                 val settingsFile = targetFolder.resolve("animation.json")
-                if (!Files.exists(settingsFile) && hasMp4InFolder(targetFolder)) {
+                if (!Files.exists(settingsFile) && (hasMediaInFolder(targetFolder, setOf("mp4", "webm", "mov")) || hasMediaInFolder(targetFolder, setOf("webp", "apng", "gif")))) {
                     Files.writeString(
                         settingsFile,
                         "{\n  \"fps\": 30,\n  \"scale\": 1.0,\n  \"fit\": \"rellenar\",\n  \"preload\": true\n}\n"

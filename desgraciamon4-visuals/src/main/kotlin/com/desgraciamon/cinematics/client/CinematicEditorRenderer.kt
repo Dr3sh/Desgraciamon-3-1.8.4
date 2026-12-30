@@ -331,6 +331,12 @@ object CinematicEditorRenderer {
                 lines += Pair("${kf.soundTrigger}", 0xFF88FF88.toInt())
             }
 
+            if (!kf.commandTrigger.isNullOrBlank()) {
+                hasEffect = true
+                val cmdPreview = if (kf.commandTrigger!!.length > 24) kf.commandTrigger!!.take(22) + "..." else kf.commandTrigger!!
+                lines += Pair("Cmd: $cmdPreview", 0xFFFFD166.toInt())
+            }
+
             if (!hasEffect) {
                 lines += Pair("(Sin efectos adjuntados)", 0xFF8899AA.toInt())
             }

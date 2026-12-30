@@ -59,13 +59,33 @@ class ScreenAnimationsClient : ClientModInitializer {
             context.client().execute { ScreenAnimationClientState.accept(payload) }
         }
         ClientPlayNetworking.registerGlobalReceiver(AnimationPlayTriggerPayload.TYPE) { payload, context ->
-            context.client().execute { ScreenAnimationClientState.onTrigger(payload.transferId) }
+            context.client().execute {
+                ScreenAnimationClientState.onTrigger(payload.transferId, payload.startServerMs, payload.serverNowMs, payload.syncKey)
+            }
         }
         ClientPlayNetworking.registerGlobalReceiver(AnimationPlayInstantPayload.TYPE) { payload, context ->
-            context.client().execute { ScreenAnimationClientState.onInstantPlay(payload.animationName, payload.fitMode, payload.scale, payload.streamUrl) }
+            context.client().execute {
+                ScreenAnimationClientState.onInstantPlay(
+                    payload.animationName,
+                    payload.fitMode,
+                    payload.scale,
+                    payload.streamUrl,
+                    payload.startServerMs,
+                    payload.serverNowMs,
+                    payload.syncKey
+                )
+            }
+        }
+        ClientPlayNetworking.registerGlobalReceiver(AnimationPreparePayload.TYPE) { payload, context ->
+            context.client().execute {
+                ScreenAnimationClientState.onPrepare(payload)
+            }
         }
         ClientPlayNetworking.registerGlobalReceiver(AnimationClearCachePayload.TYPE) { payload, context ->
             context.client().execute { ScreenAnimationClientState.clearCache(payload.animationName) }
+        }
+        ClientPlayNetworking.registerGlobalReceiver(AnimationReloadConfigPayload.TYPE) { payload, context ->
+            context.client().execute { ScreenAnimationClientState.reloadConfig(payload) }
         }
         ClientPlayNetworking.registerGlobalReceiver(AnimationStopPayload.TYPE) { _, context ->
             context.client().execute { ScreenAnimationClientState.stop() }
@@ -90,6 +110,20 @@ class ScreenAnimationsClient : ClientModInitializer {
                 Minecraft.getInstance().execute {
                     ScreenAnimationClientState.stop()
                     ScreenAnimationClientState.unpinCinematicAnimations()
+                }
+            }
+        )
+        share.put(
+            "desgraciamon:play_cinematic_animation",
+            java.util.function.Consumer<Array<Any>> { args ->
+                if (args.size < 5) return@Consumer
+                val animName = args[0] as? String ?: return@Consumer
+                val fitMode = (args[1] as? String)?.ifBlank { "rellenar" } ?: "rellenar"
+                val startServerMs = (args[2] as? Number)?.toLong() ?: 0L
+                val serverNowMs = (args[3] as? Number)?.toLong() ?: System.currentTimeMillis()
+                val syncKey = args[4] as? String ?: ""
+                Minecraft.getInstance().execute {
+                    ScreenAnimationClientState.playCinematicLocalIfReady(animName, fitMode, startServerMs, serverNowMs, syncKey)
                 }
             }
         )
@@ -192,7 +226,9 @@ private data class PreparedPlayback(
     val scale: Float,
     val fitMode: String,
     val sounds: List<SoundCue>,
-    val audioBytes: ByteArray?
+    val audioBytes: ByteArray?,
+    val frameDelaysMs: LongArray? = null,
+    val totalDurationMs: Long = 0L
 )
 
 private data class PrewarmedAnimation(
@@ -202,7 +238,9 @@ private data class PrewarmedAnimation(
     val scale: Float,
     val fitMode: String,
     val sounds: List<SoundCue>,
-    val audioBytes: ByteArray?
+    val audioBytes: ByteArray?,
+    val frameDelaysMs: LongArray? = null,
+    val totalDurationMs: Long = 0L
 )
 
 private data class PlayingAnimation(
@@ -213,6 +251,10 @@ private data class PlayingAnimation(
     val fitMode: String,
     val sounds: List<SoundCue>,
     val startedAtNanos: Long,
+    val audioBytes: ByteArray? = null,
+    val frameDelaysMs: LongArray? = null,
+    val totalDurationMs: Long = 0L,
+    var playbackStarted: Boolean = false,
     var lastTriggeredFrame: Int = -1
 )
 
@@ -226,6 +268,8 @@ private class SlicedUploadTask(
     val sounds: List<SoundCue>,
     val audioBytes: ByteArray?,
     val prewarmOnly: Boolean,
+    val animatedMediaBytes: ByteArray? = null,
+    @Volatile var frameDelaysMs: LongArray? = null,
     val textures: MutableList<AnimationTexture> = mutableListOf(),
     val decodedQueue: java.util.concurrent.ConcurrentLinkedQueue<NativeImage> = java.util.concurrent.ConcurrentLinkedQueue(),
     @Volatile var decodeFinished: Boolean = false,
@@ -250,7 +294,9 @@ private data class PreparedVideoPlayback(
     val scale: Float,
     val fitMode: String,
     val sounds: List<SoundCue>,
-    val audioBytes: ByteArray?
+    val audioBytes: ByteArray?,
+    val startServerMs: Long = 0L,
+    val serverNowMs: Long = 0L
 )
 
 private class PlayingVideoAnimation(
@@ -263,6 +309,7 @@ private class PlayingVideoAnimation(
     val audioBytes: ByteArray?,
     val createdAtMs: Long = System.currentTimeMillis(),
     var startedAtNanos: Long = System.nanoTime(),
+    val synchronizedStart: Boolean = false,
     var lastTriggeredFrame: Int = -1,
     var hasRenderedFrame: Boolean = false,
     var audioStarted: Boolean = false,
@@ -286,6 +333,11 @@ private object WaterMediaAnimBridge {
         Thread(r, "Desgraciamon-WaterMedia-Worker").apply { isDaemon = true }
     }
 
+    fun isMrlReady(uri: URI): Boolean {
+        val existing = mrlCache[uri.toString()] ?: return false
+        return existing.source(0) != null
+    }
+
     fun prewarmMrl(videoPath: Path): Boolean = prewarmMrl(videoPath.toUri())
 
     fun prewarmMrl(uri: URI): Boolean {
@@ -299,6 +351,22 @@ private object WaterMediaAnimBridge {
             }
         }
         return true
+    }
+
+    fun prewarmMrlAsync(uri: URI, onDone: (Boolean) -> Unit) {
+        val key = uri.toString()
+        val existing = mrlCache[key]
+        if (existing != null && existing.source(0) != null) {
+            onDone(true)
+            return
+        }
+        bgExecutor.execute {
+            val ok = runCatching {
+                val mrl = mrlCache.computeIfAbsent(key) { org.watermedia.api.player.PlayerAPI.mrl(uri) }
+                mrl.source(0) != null
+            }.getOrDefault(false)
+            Minecraft.getInstance().execute { onDone(ok) }
+        }
     }
 
     fun textureLocationFor(glTexId: Int): ResourceLocation {
@@ -322,15 +390,21 @@ private object WaterMediaAnimBridge {
             if (texId > 0L) {
                 if (!state.hasRenderedFrame) {
                     state.hasRenderedFrame = true
-                    state.startedAtNanos = System.nanoTime()
+                    if (!state.synchronizedStart) {
+                        state.startedAtNanos = System.nanoTime()
+                    }
                 }
                 return texId
             }
             return 0L
         }
 
+        if (state.synchronizedStart && System.nanoTime() < state.startedAtNanos) {
+            return 0L
+        }
+
         val now = System.currentTimeMillis()
-        if (now - state.createdAtMs > 8000L && state.lastAttemptMs > 0L) {
+        if (now - state.createdAtMs > 12000L && state.lastAttemptMs > 0L) {
             return -2L
         }
         if (now - state.lastAttemptMs < 40L && state.lastAttemptMs > 0L) {
@@ -377,7 +451,9 @@ private object WaterMediaAnimBridge {
             }
             player.start()
             state.playerHandle = player
-            state.startedAtNanos = System.nanoTime()
+            if (!state.synchronizedStart) {
+                state.startedAtNanos = System.nanoTime()
+            }
             if (useExternalAudio && !state.audioStarted) {
                 state.audioStarted = true
                 CustomAudioPlayer.playOgg(state.audioBytes!!)
@@ -424,6 +500,7 @@ private object ScreenAnimationClientState {
     private val pending = mutableMapOf<UUID, PendingAnimation>()
     private val prewarmed = ConcurrentHashMap<String, PrewarmedAnimation>()
     private val prewarmedVideos = ConcurrentHashMap<String, PrewarmedVideo>()
+    private val syncedConfigs = ConcurrentHashMap<String, AnimationReloadConfigPayload>()
     private val pinnedCinematicAnimations = ConcurrentHashMap.newKeySet<String>()
     private val pendingPrewarmCallbacks = ConcurrentHashMap<String, MutableList<() -> Unit>>()
     @Volatile private var pendingSyncPrewarmNames: List<String> = emptyList()
@@ -434,8 +511,59 @@ private object ScreenAnimationClientState {
     private var preparedVideo: PreparedVideoPlayback? = null
     private var playing: PlayingAnimation? = null
     private var playingVideo: PlayingVideoAnimation? = null
-    private val pendingTriggers = mutableSetOf<UUID>()
+    private val pendingTriggers = mutableMapOf<UUID, Triple<Long, Long, String>>()
+    private var lastTriggeredSyncKey: String = ""
     private val activeSoundInstances = mutableListOf<SimpleSoundInstance>()
+
+    private fun computeStartedAtNanos(startServerMs: Long, serverNowMs: Long): Long {
+        if (startServerMs > 0L && serverNowMs > 0L) {
+            val deltaMs = (startServerMs - serverNowMs).coerceIn(-60_000L, 10_000L)
+            return System.nanoTime() + deltaMs * 1_000_000L
+        }
+        return System.nanoTime()
+    }
+
+    private fun sendReadyPacket(syncId: UUID, animationName: String, prewarmed: Boolean) {
+        if (ClientPlayNetworking.canSend(AnimationReadyPayload.TYPE)) {
+            ClientPlayNetworking.send(AnimationReadyPayload(syncId, animationName, prewarmed))
+        }
+    }
+
+    fun onPrepare(payload: AnimationPreparePayload) {
+        val name = payload.animationName.trim()
+        if (name.isEmpty()) {
+            sendReadyPacket(payload.syncId, name, false)
+            return
+        }
+        if (prewarmed.containsKey(name)) {
+            sendReadyPacket(payload.syncId, name, true)
+            return
+        }
+        val preVid = prewarmedVideos[name]
+        if (preVid != null) {
+            if (FabricLoader.getInstance().isModLoaded("watermedia")) {
+                WaterMediaAnimBridge.prewarmMrlAsync(preVid.videoPath.toUri()) {
+                    sendReadyPacket(payload.syncId, name, true)
+                }
+            } else {
+                sendReadyPacket(payload.syncId, name, true)
+            }
+            return
+        }
+        val explicitUrl = payload.streamUrl.trim().ifBlank { RemoteAnimationsDownloader.getStreamUrl(name).orEmpty() }
+        if (explicitUrl.isNotBlank() && ScreenAnimationStorage.isVideoUrl(explicitUrl) && FabricLoader.getInstance().isModLoaded("watermedia")) {
+            val uri = runCatching { URI.create(explicitUrl) }.getOrNull()
+            if (uri != null) {
+                WaterMediaAnimBridge.prewarmMrlAsync(uri) {
+                    sendReadyPacket(payload.syncId, name, true)
+                }
+                return
+            }
+        }
+        prewarmAnimations(listOf(name)) {
+            sendReadyPacket(payload.syncId, name, true)
+        }
+    }
 
     private var activeUploadTask: SlicedUploadTask? = null
     private val uploadQueue = ArrayDeque<SlicedUploadTask>()
@@ -492,6 +620,8 @@ private object ScreenAnimationClientState {
 
                 var audioBytes: ByteArray? = null
                 var videoBytes: ByteArray? = null
+                var videoExt = "mp4"
+                var animatedImageBytes: ByteArray? = null
                 val frameBytesList = mutableListOf<ByteArray>()
 
                 ZipInputStream(ByteArrayInputStream(archive)).use { zip ->
@@ -501,13 +631,21 @@ private object ScreenAnimationClientState {
                             zip.closeEntry()
                             continue
                         }
-                        if (entry.name == "audio.ogg") {
+                        val lowerName = entry.name.lowercase()
+                        if (lowerName == "audio.ogg") {
                             audioBytes = zip.readBytes()
                             zip.closeEntry()
                             continue
                         }
-                        if (entry.name.lowercase().endsWith(".mp4")) {
+                        val ext = lowerName.substringAfterLast('.', "")
+                        if (ext in setOf("mp4", "webm", "mov")) {
                             videoBytes = zip.readBytes()
+                            videoExt = ext
+                            zip.closeEntry()
+                            continue
+                        }
+                        if (ext in setOf("webp", "apng", "gif") && !lowerName.startsWith("frame_")) {
+                            animatedImageBytes = zip.readBytes()
                             zip.closeEntry()
                             continue
                         }
@@ -536,7 +674,7 @@ private object ScreenAnimationClientState {
                         .resolve("animations")
                         .resolve(transfer.start.animationName)
                     Files.createDirectories(animRoot)
-                    val videoPath = animRoot.resolve("video.mp4")
+                    val videoPath = animRoot.resolve("video.$videoExt")
                     Files.write(videoPath, videoBytes!!)
                     val settingsFile = animRoot.resolve("animation.json")
                     if (!Files.exists(settingsFile)) {
@@ -576,14 +714,40 @@ private object ScreenAnimationClientState {
                                 ClientPlayNetworking.send(AnimationReadyPayload(transfer.start.transferId, transfer.start.animationName, prewarmed = true))
                             }
                             notifyPrewarmCallbacks(transfer.start.animationName)
-                        } else if (pendingTriggers.remove(transfer.start.transferId)) {
-                            startVideoPlayback(prepVid)
                         } else {
-                            preparedVideo = prepVid
-                            if (ClientPlayNetworking.canSend(AnimationReadyPayload.TYPE)) {
-                                ClientPlayNetworking.send(AnimationReadyPayload(transfer.start.transferId, transfer.start.animationName, prewarmed = false))
+                            val pendingTrig = pendingTriggers.remove(transfer.start.transferId)
+                            if (pendingTrig != null) {
+                                val (sMs, nMs, sKey) = pendingTrig
+                                startVideoPlayback(prepVid.copy(startServerMs = sMs, serverNowMs = nMs), sKey)
+                            } else {
+                                preparedVideo = prepVid
+                                if (ClientPlayNetworking.canSend(AnimationReadyPayload.TYPE)) {
+                                    ClientPlayNetworking.send(AnimationReadyPayload(transfer.start.transferId, transfer.start.animationName, prewarmed = false))
+                                }
                             }
                         }
+                    }
+                    return@runCatching
+                }
+
+                if (animatedImageBytes != null) {
+                    val task = SlicedUploadTask(
+                        transferId = transfer.start.transferId,
+                        animationName = transfer.start.animationName,
+                        frameBytesList = emptyList(),
+                        fps = transfer.start.fps,
+                        scale = transfer.start.scale,
+                        fitMode = transfer.start.fitMode,
+                        sounds = soundCues,
+                        audioBytes = audioBytes,
+                        prewarmOnly = transfer.start.prewarmOnly,
+                        animatedMediaBytes = animatedImageBytes
+                    )
+                    Minecraft.getInstance().execute {
+                        uploadQueue.add(task)
+                    }
+                    asyncExecutor.execute {
+                        decodeAnimatedMediaIntoQueue(animatedImageBytes!!, task, transfer.start.fps)
                     }
                     return@runCatching
                 }
@@ -625,6 +789,58 @@ private object ScreenAnimationClientState {
         }
     }
 
+    private fun decodeAnimatedMediaIntoQueue(bytes: ByteArray, task: SlicedUploadTask, fallbackFps: Int) {
+        try {
+            if (!FabricLoader.getInstance().isModLoaded("watermedia")) {
+                ScreenAnimationsMod.logger.warn("WaterMedia no está cargado; no se puede decodificar animación transparente '${task.animationName}'")
+                return
+            }
+            val delays = mutableListOf<Long>()
+            var totalPixels = 0L
+            val defaultDelayMs = (1000L / fallbackFps.coerceIn(1, 120)).coerceAtLeast(16L)
+            org.watermedia.api.codecs.CodecsAPI.reader(
+                java.nio.ByteBuffer.wrap(bytes),
+                org.watermedia.api.util.PixelFormat.RGBA
+            ).use { reader ->
+                while (reader.hasNext() && delays.size < MAX_FRAMES) {
+                    val buf = reader.next() ?: break
+                    val w = reader.frameWidth().takeIf { it > 0 } ?: reader.width()
+                    val h = reader.frameHeight().takeIf { it > 0 } ?: reader.height()
+                    if (w !in 1..MAX_DIMENSION || h !in 1..MAX_DIMENSION) break
+                    val framePixels = w.toLong() * h.toLong()
+                    if (totalPixels + framePixels > MAX_TOTAL_PIXELS) break
+                    if (buf.remaining() < w * h * 4) continue
+                    totalPixels += framePixels
+
+                    val img = NativeImage(NativeImage.Format.RGBA, w, h, false)
+                    val basePos = buf.position()
+                    var offset = 0
+                    for (y in 0 until h) {
+                        for (x in 0 until w) {
+                            val idx = basePos + offset
+                            val r = buf.get(idx).toInt() and 0xFF
+                            val g = buf.get(idx + 1).toInt() and 0xFF
+                            val b = buf.get(idx + 2).toInt() and 0xFF
+                            val a = buf.get(idx + 3).toInt() and 0xFF
+                            img.setPixelRGBA(x, y, (a shl 24) or (b shl 16) or (g shl 8) or r)
+                            offset += 4
+                        }
+                    }
+                    task.decodedQueue.add(img)
+                    val d = reader.delay()
+                    delays.add(if (d <= 0L) defaultDelayMs else d.coerceAtLeast(10L))
+                }
+            }
+            if (delays.isNotEmpty()) {
+                task.frameDelaysMs = delays.toLongArray()
+            }
+        } catch (t: Throwable) {
+            ScreenAnimationsMod.logger.warn("Error decodificando WebP/APNG/GIF '${task.animationName}'", t)
+        } finally {
+            task.decodeFinished = true
+        }
+    }
+
     fun tick(client: Minecraft) {
         val task = activeUploadTask ?: uploadQueue.poll() ?: return
         activeUploadTask = task
@@ -632,8 +848,9 @@ private object ScreenAnimationClientState {
         // Fast zero-lag upload on main thread:
         // PNG decompression was done asynchronously in the background.
         // We only register already-decoded NativeImage buffers to OpenGL (< 0.05ms each).
-        val maxFramesThisTick = if (task.prewarmOnly) 2 else 4
-        val maxNanosThisTick = if (task.prewarmOnly) 1_000_000L else 2_500_000L
+        val isBoosted = !task.prewarmOnly || pinnedCinematicAnimations.contains(task.animationName)
+        val maxFramesThisTick = if (isBoosted) 6 else 2
+        val maxNanosThisTick = if (isBoosted) 4_000_000L else 1_200_000L
         val startTime = System.nanoTime()
 
         var uploadedCount = 0
@@ -663,7 +880,7 @@ private object ScreenAnimationClientState {
             }
         }
 
-        if (task.decodeFinished && task.decodedQueue.isEmpty() && task.currentIndex >= task.frameBytesList.size) {
+        if (task.decodeFinished && task.decodedQueue.isEmpty() && (task.animatedMediaBytes != null || task.currentIndex >= task.frameBytesList.size)) {
             activeUploadTask = null
             finishUpload(task)
         }
@@ -672,6 +889,12 @@ private object ScreenAnimationClientState {
     private const val MAX_PREWARMED_ANIMATIONS = 2
 
     private fun finishUpload(task: SlicedUploadTask) {
+        if (task.textures.isEmpty()) {
+            if (task.prewarmOnly) {
+                notifyPrewarmCallbacks(task.animationName)
+            }
+            return
+        }
         // LRU cleanup to prevent VRAM overflow on low-end machines (sin expulsar animaciones fijadas por cinemática)
         while (prewarmed.size >= MAX_PREWARMED_ANIMATIONS) {
             val oldestKey = prewarmed.keys.firstOrNull { !pinnedCinematicAnimations.contains(it) } ?: break
@@ -688,6 +911,8 @@ private object ScreenAnimationClientState {
             }
         }
 
+        val delays = task.frameDelaysMs
+        val totalDur = delays?.sum() ?: 0L
         val prep = PreparedPlayback(
             transferId = task.transferId,
             name = task.animationName,
@@ -696,7 +921,9 @@ private object ScreenAnimationClientState {
             scale = task.scale,
             fitMode = task.fitMode,
             sounds = task.sounds,
-            audioBytes = task.audioBytes
+            audioBytes = task.audioBytes,
+            frameDelaysMs = delays,
+            totalDurationMs = totalDur
         )
 
         val fullyReady = task.decodeFinished && task.textures.isNotEmpty()
@@ -708,7 +935,9 @@ private object ScreenAnimationClientState {
                 scale = task.scale,
                 fitMode = task.fitMode,
                 sounds = task.sounds,
-                audioBytes = task.audioBytes
+                audioBytes = task.audioBytes,
+                frameDelaysMs = delays,
+                totalDurationMs = totalDur
             )
         }
 
@@ -718,8 +947,10 @@ private object ScreenAnimationClientState {
             }
             notifyPrewarmCallbacks(task.animationName)
         } else {
-            if (pendingTriggers.remove(task.transferId)) {
-                startPlayback(prep)
+            val pendingTrig = pendingTriggers.remove(task.transferId)
+            if (pendingTrig != null) {
+                val (sMs, nMs, sKey) = pendingTrig
+                startPlayback(prep, sMs, nMs, sKey)
             } else {
                 prepared = prep
                 if (ClientPlayNetworking.canSend(AnimationReadyPayload.TYPE)) {
@@ -729,33 +960,41 @@ private object ScreenAnimationClientState {
         }
     }
 
-    fun onTrigger(transferId: UUID) {
+    fun onTrigger(transferId: UUID, startServerMs: Long = 0L, serverNowMs: Long = 0L, syncKey: String = "") {
         val prepVid = preparedVideo
         if (prepVid != null && prepVid.transferId == transferId) {
             preparedVideo = null
-            startVideoPlayback(prepVid)
+            startVideoPlayback(prepVid.copy(startServerMs = startServerMs, serverNowMs = serverNowMs), syncKey)
             return
         }
         val prep = prepared
         if (prep != null && prep.transferId == transferId) {
             prepared = null
-            startPlayback(prep)
+            startPlayback(prep, startServerMs, serverNowMs, syncKey)
         } else {
-            pendingTriggers.add(transferId)
+            pendingTriggers[transferId] = Triple(startServerMs, serverNowMs, syncKey)
         }
     }
 
-    private fun findLocalVideoPath(name: String): Path? {
+    private val videoExtensions = setOf("mp4", "webm", "mov")
+    private val animImageExtensions = setOf("webp", "apng", "gif")
+
+    private fun findLocalByExtensions(name: String, preferredStem: String, extensions: Set<String>): Path? {
         val root = FabricLoader.getInstance().configDir
             .resolve(ScreenAnimationsMod.MOD_ID)
             .resolve("animations")
         val folder = root.resolve(name).normalize()
         if (folder.startsWith(root) && Files.isDirectory(folder)) {
-            val preferred = folder.resolve("video.mp4")
-            if (Files.isRegularFile(preferred)) return preferred
+            for (ext in extensions) {
+                val preferred = folder.resolve("$preferredStem.$ext")
+                if (Files.isRegularFile(preferred)) return preferred
+            }
             runCatching {
                 Files.list(folder).use { paths ->
-                    val found = paths.filter { Files.isRegularFile(it) && it.fileName.toString().lowercase().endsWith(".mp4") }
+                    val found = paths.filter {
+                        Files.isRegularFile(it) &&
+                            it.fileName.toString().substringAfterLast('.', "").lowercase() in extensions
+                    }
                         .sorted()
                         .findFirst()
                         .orElse(null)
@@ -763,14 +1002,46 @@ private object ScreenAnimationClientState {
                 }
             }
         }
-        val directMp4 = root.resolve("$name.mp4").normalize()
-        if (directMp4.startsWith(root) && Files.isRegularFile(directMp4)) {
-            return directMp4
+        for (ext in extensions) {
+            val direct = root.resolve("$name.$ext").normalize()
+            if (direct.startsWith(root) && Files.isRegularFile(direct)) {
+                return direct
+            }
         }
         return null
     }
 
-    fun onInstantPlay(name: String, fitMode: String, scale: Float, streamUrl: String = "") {
+    private fun findLocalVideoPath(name: String): Path? = findLocalByExtensions(name, "video", videoExtensions)
+
+    private fun findLocalAnimatedImagePath(name: String): Path? = findLocalByExtensions(name, "animation", animImageExtensions)
+
+    fun playCinematicLocalIfReady(name: String, fitMode: String, startServerMs: Long, serverNowMs: Long, syncKey: String) {
+        val hasLocalOrRemote = prewarmed.containsKey(name) ||
+            prewarmedVideos.containsKey(name) ||
+            findLocalVideoPath(name) != null ||
+            findLocalAnimatedImagePath(name) != null ||
+            !RemoteAnimationsDownloader.getStreamUrl(name).isNullOrBlank()
+        if (!hasLocalOrRemote) return
+        val synced = syncedConfigs[name]
+        val effectiveFit = fitMode.trim().ifBlank { synced?.fitMode ?: "" }
+        val effectiveScale = synced?.scale ?: -1.0f
+        onInstantPlay(name, effectiveFit, effectiveScale, "", startServerMs, serverNowMs, syncKey)
+    }
+
+    fun onInstantPlay(
+        name: String,
+        fitMode: String,
+        scale: Float,
+        streamUrl: String = "",
+        startServerMs: Long = 0L,
+        serverNowMs: Long = 0L,
+        syncKey: String = ""
+    ) {
+        if (syncKey.isNotBlank() && syncKey == lastTriggeredSyncKey) {
+            return
+        }
+
+        val synced = syncedConfigs[name]
         val preVid = prewarmedVideos[name] ?: findLocalVideoPath(name)?.let { path ->
             val root = FabricLoader.getInstance().configDir
                 .resolve(ScreenAnimationsMod.MOD_ID)
@@ -779,7 +1050,11 @@ private object ScreenAnimationClientState {
             val audioBytes = if (Files.isDirectory(folder)) {
                 listOf("sound.ogg", "audio.ogg").map { folder.resolve(it) }.firstOrNull { Files.isRegularFile(it) }?.let { Files.readAllBytes(it) }
             } else null
-            PrewarmedVideo(name, path, 30, 1.0f, "rellenar", emptyList(), audioBytes).also {
+            val localSettings = readLocalDefinition(root, name)
+            val initFps = synced?.fps?.coerceIn(1, 120) ?: localSettings?.fps?.coerceIn(1, 120) ?: 30
+            val initScale = synced?.scale?.coerceIn(0.05f, 2.0f) ?: (localSettings?.scale ?: 1.0f).coerceIn(0.05f, 2.0f)
+            val initFit = synced?.fitMode?.ifBlank { null } ?: normalizeClientFit(localSettings?.fit ?: localSettings?.modo)
+            PrewarmedVideo(name, path, initFps, initScale, initFit, emptyList(), audioBytes).also {
                 prewarmedVideos[name] = it
             }
         }
@@ -795,9 +1070,42 @@ private object ScreenAnimationClientState {
                     scale = effectiveScale,
                     fitMode = effectiveFit,
                     sounds = preVid.sounds,
-                    audioBytes = preVid.audioBytes
-                )
+                    audioBytes = preVid.audioBytes,
+                    startServerMs = startServerMs,
+                    serverNowMs = serverNowMs
+                ),
+                syncKey
             )
+            return
+        }
+
+        val pre = prewarmed[name]
+        if (pre != null) {
+            if (syncKey.isNotBlank()) lastTriggeredSyncKey = syncKey
+            stopPlayingOnly()
+            val startedAt = computeStartedAtNanos(startServerMs, serverNowMs)
+            val effectiveFit = if (fitMode.isNotBlank()) fitMode else pre.fitMode
+            val effectiveScale = if (scale > 0.0f) scale else pre.scale
+            val immediate = System.nanoTime() >= startedAt
+            playing = PlayingAnimation(
+                name = pre.name,
+                frames = pre.frames,
+                fps = pre.fps,
+                scale = effectiveScale,
+                fitMode = effectiveFit,
+                sounds = pre.sounds,
+                startedAtNanos = startedAt,
+                audioBytes = pre.audioBytes,
+                frameDelaysMs = pre.frameDelaysMs,
+                totalDurationMs = pre.totalDurationMs,
+                playbackStarted = immediate
+            )
+            if (immediate) {
+                if (pre.audioBytes != null && pre.audioBytes.isNotEmpty()) {
+                    CustomAudioPlayer.playOgg(pre.audioBytes)
+                }
+                pre.sounds.filter { it.frame == 0 }.forEach { playSoundCue(it) }
+            }
             return
         }
 
@@ -808,7 +1116,8 @@ private object ScreenAnimationClientState {
                 RemoteAnimationsDownloader.getStreamUrl(name).orEmpty()
             }
         }.trim()
-        if (effectiveUrl.isNotBlank() && FabricLoader.getInstance().isModLoaded("watermedia")) {
+        val isDirectHttp = name.startsWith("http://", ignoreCase = true) || name.startsWith("https://", ignoreCase = true)
+        if (effectiveUrl.isNotBlank() && (isDirectHttp || ScreenAnimationStorage.isVideoUrl(effectiveUrl)) && FabricLoader.getInstance().isModLoaded("watermedia")) {
             val uri = runCatching { URI.create(effectiveUrl) }.getOrNull()
             if (uri != null) {
                 val effectiveFit = if (fitMode.isNotBlank()) fitMode else "rellenar"
@@ -822,39 +1131,27 @@ private object ScreenAnimationClientState {
                         scale = effectiveScale,
                         fitMode = effectiveFit,
                         sounds = emptyList(),
-                        audioBytes = null
-                    )
+                        audioBytes = null,
+                        startServerMs = startServerMs,
+                        serverNowMs = serverNowMs
+                    ),
+                    syncKey
                 )
                 return
             }
         }
 
-        val pre = prewarmed[name]
-        if (pre != null) {
-            stopPlayingOnly()
-            if (pre.audioBytes != null && pre.audioBytes.isNotEmpty()) {
-                CustomAudioPlayer.playOgg(pre.audioBytes)
-            }
-            val effectiveFit = if (fitMode.isNotBlank()) fitMode else pre.fitMode
-            val effectiveScale = if (scale > 0.0f) scale else pre.scale
-            playing = PlayingAnimation(
-                name = pre.name,
-                frames = pre.frames,
-                fps = pre.fps,
-                scale = effectiveScale,
-                fitMode = effectiveFit,
-                sounds = pre.sounds,
-                startedAtNanos = System.nanoTime()
-            )
-            pre.sounds.filter { it.frame == 0 }.forEach { playSoundCue(it) }
-        } else {
-            ScreenAnimationsMod.logger.warn("Instant play requested for '$name' but it was not prewarmed. Triggering remote sync.")
-            RemoteAnimationsDownloader.startSync(forced = true)
-        }
+        ScreenAnimationsMod.logger.warn("Instant play requested for '$name' but it was not prewarmed. Triggering remote sync.")
+        RemoteAnimationsDownloader.startSync(forced = true)
     }
 
-    private fun startVideoPlayback(prep: PreparedVideoPlayback) {
+    private fun startVideoPlayback(prep: PreparedVideoPlayback, syncKey: String = "") {
+        if (syncKey.isNotBlank()) {
+            if (syncKey == lastTriggeredSyncKey) return
+            lastTriggeredSyncKey = syncKey
+        }
         stopPlayingOnly()
+        val hasSyncClock = prep.startServerMs > 0L && prep.serverNowMs > 0L
         playingVideo = PlayingVideoAnimation(
             name = prep.name,
             videoUri = prep.videoUri,
@@ -862,17 +1159,29 @@ private object ScreenAnimationClientState {
             scale = prep.scale,
             fitMode = prep.fitMode,
             sounds = prep.sounds,
-            audioBytes = prep.audioBytes
+            audioBytes = prep.audioBytes,
+            startedAtNanos = computeStartedAtNanos(prep.startServerMs, prep.serverNowMs),
+            synchronizedStart = hasSyncClock
         )
-        prep.sounds.filter { it.frame == 0 }.forEach { playSoundCue(it) }
+        if (!hasSyncClock) {
+            prep.sounds.filter { it.frame == 0 }.forEach { playSoundCue(it) }
+        }
     }
 
-    private fun startPlayback(prep: PreparedPlayback) {
+    private fun startPlayback(
+        prep: PreparedPlayback,
+        startServerMs: Long = 0L,
+        serverNowMs: Long = 0L,
+        syncKey: String = ""
+    ) {
+        if (syncKey.isNotBlank()) {
+            if (syncKey == lastTriggeredSyncKey) return
+            lastTriggeredSyncKey = syncKey
+        }
         stopPlayingOnly()
 
-        if (prep.audioBytes != null && prep.audioBytes.isNotEmpty()) {
-            CustomAudioPlayer.playOgg(prep.audioBytes)
-        }
+        val startedAt = computeStartedAtNanos(startServerMs, serverNowMs)
+        val immediate = System.nanoTime() >= startedAt
 
         playing = PlayingAnimation(
             name = prep.name,
@@ -881,10 +1190,19 @@ private object ScreenAnimationClientState {
             scale = prep.scale,
             fitMode = prep.fitMode,
             sounds = prep.sounds,
-            startedAtNanos = System.nanoTime()
+            startedAtNanos = startedAt,
+            audioBytes = prep.audioBytes,
+            frameDelaysMs = prep.frameDelaysMs,
+            totalDurationMs = prep.totalDurationMs,
+            playbackStarted = immediate
         )
 
-        prep.sounds.filter { it.frame == 0 }.forEach { playSoundCue(it) }
+        if (immediate) {
+            if (prep.audioBytes != null && prep.audioBytes.isNotEmpty()) {
+                CustomAudioPlayer.playOgg(prep.audioBytes)
+            }
+            prep.sounds.filter { it.frame == 0 }.forEach { playSoundCue(it) }
+        }
     }
 
     private fun playSoundCue(cue: SoundCue) {
@@ -908,8 +1226,9 @@ private object ScreenAnimationClientState {
                 return
             }
             if (statusOrTex != null && statusOrTex > 0L) {
-                val elapsed = (System.nanoTime() - vid.startedAtNanos).coerceAtLeast(0L)
-                val frameNumber = (elapsed * vid.fps / 1_000_000_000L).toInt()
+                val rawElapsed = System.nanoTime() - vid.startedAtNanos
+                if (rawElapsed < 0L) return
+                val frameNumber = (rawElapsed * vid.fps / 1_000_000_000L).toInt()
                 if (frameNumber > vid.lastTriggeredFrame) {
                     for (f in (vid.lastTriggeredFrame + 1)..frameNumber) {
                         vid.sounds.filter { it.frame == f }.forEach { playSoundCue(it) }
@@ -924,12 +1243,43 @@ private object ScreenAnimationClientState {
         }
 
         val animation = playing ?: return
-        val elapsed = (System.nanoTime() - animation.startedAtNanos).coerceAtLeast(0L)
-        val frameNumber = (elapsed * animation.fps / 1_000_000_000L).toInt()
-
-        if (frameNumber >= animation.frames.size) {
-            stopPlayingOnly()
+        val rawElapsed = System.nanoTime() - animation.startedAtNanos
+        if (rawElapsed < 0L) {
             return
+        }
+        if (!animation.playbackStarted) {
+            animation.playbackStarted = true
+            if (animation.audioBytes != null && animation.audioBytes.isNotEmpty()) {
+                CustomAudioPlayer.playOgg(animation.audioBytes)
+            }
+            animation.sounds.filter { it.frame == 0 }.forEach { playSoundCue(it) }
+        }
+        val elapsed = rawElapsed.coerceAtLeast(0L)
+        val delays = animation.frameDelaysMs
+        val frameNumber: Int
+        if (delays != null && delays.isNotEmpty() && animation.totalDurationMs > 0L) {
+            val elapsedMs = elapsed / 1_000_000L
+            if (elapsedMs >= animation.totalDurationMs) {
+                stopPlayingOnly()
+                return
+            }
+            var accum = 0L
+            var foundIdx = delays.lastIndex
+            for (i in delays.indices) {
+                accum += delays[i]
+                if (elapsedMs < accum) {
+                    foundIdx = i
+                    break
+                }
+            }
+            frameNumber = foundIdx.coerceIn(0, animation.frames.lastIndex)
+        } else {
+            val fNum = (elapsed * animation.fps / 1_000_000_000L).toInt()
+            if (fNum >= animation.frames.size) {
+                stopPlayingOnly()
+                return
+            }
+            frameNumber = fNum
         }
 
         if (frameNumber > animation.lastTriggeredFrame) {
@@ -997,8 +1347,14 @@ private object ScreenAnimationClientState {
 
         RenderSystem.disableDepthTest()
         RenderSystem.depthMask(false)
+        RenderSystem.disableCull()
         RenderSystem.enableBlend()
-        RenderSystem.defaultBlendFunc()
+        RenderSystem.blendFuncSeparate(
+            GlStateManager.SourceFactor.SRC_ALPHA,
+            GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
+            GlStateManager.SourceFactor.ONE,
+            GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA
+        )
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f)
 
         graphics.pose().pushPose()
@@ -1040,7 +1396,9 @@ private object ScreenAnimationClientState {
 
         graphics.pose().popPose()
 
+        RenderSystem.defaultBlendFunc()
         RenderSystem.disableBlend()
+        RenderSystem.enableCull()
         RenderSystem.depthMask(true)
         RenderSystem.enableDepthTest()
     }
@@ -1065,6 +1423,7 @@ private object ScreenAnimationClientState {
 
     fun stop() {
         activeTransferId = null
+        lastTriggeredSyncKey = ""
         stopPlayingOnly()
         preparedVideo = null
         prepared?.let { p ->
@@ -1075,6 +1434,126 @@ private object ScreenAnimationClientState {
         prepared = null
         pending.clear()
         pendingTriggers.clear()
+    }
+
+    fun reloadConfig(payload: AnimationReloadConfigPayload) {
+        val root = FabricLoader.getInstance().configDir.resolve(ScreenAnimationsMod.MOD_ID).resolve("animations")
+        if (payload.animationName.isBlank()) {
+            for (name in prewarmed.keys.toList()) {
+                applyLocalJsonToCached(root, name)
+            }
+            for (name in prewarmedVideos.keys.toList()) {
+                applyLocalJsonToCached(root, name)
+            }
+            return
+        }
+
+        syncedConfigs[payload.animationName] = payload
+        persistSyncedConfigToLocalJson(root, payload)
+
+        val sounds = if (payload.soundsJson.isNotBlank()) {
+            runCatching {
+                val listType = object : TypeToken<List<SoundCue>>() {}.type
+                gson.fromJson<List<SoundCue>>(payload.soundsJson, listType) ?: emptyList()
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        prewarmed[payload.animationName]?.let { old ->
+            prewarmed[payload.animationName] = old.copy(
+                fps = payload.fps.coerceIn(1, 120),
+                scale = payload.scale.coerceIn(0.05f, 2.0f),
+                fitMode = payload.fitMode.ifBlank { old.fitMode },
+                sounds = sounds
+            )
+        }
+        prewarmedVideos[payload.animationName]?.let { old ->
+            prewarmedVideos[payload.animationName] = old.copy(
+                fps = payload.fps.coerceIn(1, 120),
+                scale = payload.scale.coerceIn(0.05f, 2.0f),
+                fitMode = payload.fitMode.ifBlank { old.fitMode },
+                sounds = sounds
+            )
+        }
+    }
+
+    private fun readLocalDefinition(root: Path, name: String): AnimationDefinition? {
+        val folder = root.resolve(name)
+        val settingsFile = if (Files.isDirectory(folder)) folder.resolve("animation.json") else root.resolve("$name.json")
+        if (!Files.isRegularFile(settingsFile)) return null
+        return runCatching {
+            Files.newBufferedReader(settingsFile).use { gson.fromJson(it, AnimationDefinition::class.java) }
+        }.getOrNull()
+    }
+
+    private fun normalizeClientFit(raw: String?): String {
+        return when ((raw ?: "rellenar").lowercase().trim()) {
+            "rellenar", "cover", "fill_screen", "pantalla_completa", "fullscreen" -> "rellenar"
+            "fill", "stretch", "estirar" -> "fill"
+            else -> "contain"
+        }
+    }
+
+    private fun persistSyncedConfigToLocalJson(root: Path, payload: AnimationReloadConfigPayload) {
+        runCatching {
+            val folder = root.resolve(payload.animationName)
+            if (!Files.isDirectory(folder)) return
+            val settingsFile = folder.resolve("animation.json")
+            val existing = if (Files.isRegularFile(settingsFile)) {
+                Files.newBufferedReader(settingsFile).use { gson.fromJson(it, AnimationDefinition::class.java) }
+            } else {
+                AnimationDefinition()
+            } ?: AnimationDefinition()
+            existing.fps = payload.fps.coerceIn(1, 120)
+            existing.scale = payload.scale.coerceIn(0.05f, 2.0f)
+            if (payload.fitMode.isNotBlank()) {
+                existing.fit = payload.fitMode
+            }
+            val prettyGson = com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+            Files.writeString(settingsFile, prettyGson.toJson(existing))
+        }
+    }
+
+    private fun applyLocalJsonToCached(root: Path, name: String) {
+        val folder = root.resolve(name)
+        val settingsFile = if (Files.isDirectory(folder)) folder.resolve("animation.json") else root.resolve("$name.json")
+        if (!Files.isRegularFile(settingsFile)) return
+        val settings = runCatching {
+            Files.newBufferedReader(settingsFile).use { gson.fromJson(it, AnimationDefinition::class.java) }
+        }.getOrNull() ?: return
+
+        val rawFit = (settings.fit ?: settings.modo ?: "rellenar").lowercase().trim()
+        val fit = when (rawFit) {
+            "rellenar", "cover", "fill_screen", "pantalla_completa", "fullscreen" -> "rellenar"
+            "fill", "stretch", "estirar" -> "fill"
+            else -> "contain"
+        }
+        val scale = (settings.scale ?: 1.0f).coerceIn(0.05f, 2.0f)
+        val fps = settings.fps.coerceIn(1, 120)
+        val soundCues = mutableListOf<SoundCue>()
+        if (!settings.sound.isNullOrBlank()) {
+            soundCues += SoundCue(
+                sound = settings.sound!!.trim(),
+                frame = settings.soundFrame.coerceAtLeast(0),
+                volume = settings.soundVolume.coerceIn(0.0f, 2.0f),
+                pitch = settings.soundPitch.coerceIn(0.1f, 2.0f)
+            )
+        }
+        settings.sounds?.forEach { cue ->
+            if (cue.sound.isNotBlank()) {
+                soundCues += SoundCue(
+                    sound = cue.sound.trim(),
+                    frame = cue.frame.coerceAtLeast(0),
+                    volume = cue.volume.coerceIn(0.0f, 2.0f),
+                    pitch = cue.pitch.coerceIn(0.1f, 2.0f)
+                )
+            }
+        }
+        prewarmed[name]?.let { old ->
+            prewarmed[name] = old.copy(fps = fps, scale = scale, fitMode = fit, sounds = soundCues)
+        }
+        prewarmedVideos[name]?.let { old ->
+            prewarmedVideos[name] = old.copy(fps = fps, scale = scale, fitMode = fit, sounds = soundCues)
+        }
     }
 
     fun clearCache(name: String = "") {
@@ -1107,6 +1586,7 @@ private object ScreenAnimationClientState {
 
     fun clearAll() {
         activeTransferId = null
+        lastTriggeredSyncKey = ""
         stopPlayingOnly()
         uploadQueue.forEach { task ->
             releaseTask(task)
@@ -1156,12 +1636,15 @@ private object ScreenAnimationClientState {
         val root = FabricLoader.getInstance().configDir.resolve(ScreenAnimationsMod.MOD_ID).resolve("animations")
         val missingLocally = clean.filter { name ->
             !prewarmed.containsKey(name) && !prewarmedVideos.containsKey(name) &&
-                !Files.exists(root.resolve(name)) && !Files.exists(root.resolve("$name.mp4"))
+                !Files.exists(root.resolve(name)) &&
+                findLocalVideoPath(name) == null &&
+                findLocalAnimatedImagePath(name) == null &&
+                RemoteAnimationsDownloader.getStreamUrl(name).isNullOrBlank()
         }
         if (allowRemoteDownload && missingLocally.isNotEmpty()) {
             pendingSyncPrewarmNames = clean
             pendingSyncPrewarmCallback = onAllReady
-            RemoteAnimationsDownloader.startSync(forced = false)
+            RemoteAnimationsDownloader.startSync(forced = true)
             return
         }
 
@@ -1173,48 +1656,63 @@ private object ScreenAnimationClientState {
         }
 
         for (name in clean) {
-            if (prewarmed.containsKey(name) || prewarmedVideos.containsKey(name)) {
+            if (prewarmed.containsKey(name)) {
                 finishOne()
                 continue
             }
-            val mp4Direct = root.resolve("$name.mp4")
+            val cachedVid = prewarmedVideos[name]
+            if (cachedVid != null) {
+                if (FabricLoader.getInstance().isModLoaded("watermedia")) {
+                    WaterMediaAnimBridge.prewarmMrlAsync(cachedVid.videoPath.toUri()) { finishOne() }
+                } else {
+                    finishOne()
+                }
+                continue
+            }
+            val remoteStream = RemoteAnimationsDownloader.getStreamUrl(name)?.trim().orEmpty()
+            if (remoteStream.isNotBlank() && ScreenAnimationStorage.isVideoUrl(remoteStream) && FabricLoader.getInstance().isModLoaded("watermedia")) {
+                val uri = runCatching { URI.create(remoteStream) }.getOrNull()
+                if (uri != null) {
+                    WaterMediaAnimBridge.prewarmMrlAsync(uri) { finishOne() }
+                    continue
+                }
+            }
+            val directVideo = findLocalVideoPath(name)
+            val directAnimImg = if (directVideo == null) findLocalAnimatedImagePath(name) else null
             val folder = root.resolve(name)
+            val settingsFile = if (Files.isDirectory(folder)) folder.resolve("animation.json") else root.resolve("$name.json")
+            val def: AnimationDefinition = if (Files.isRegularFile(settingsFile)) {
+                runCatching {
+                    Files.newBufferedReader(settingsFile).use { gson.fromJson(it, AnimationDefinition::class.java) }
+                }.getOrNull() ?: AnimationDefinition()
+            } else {
+                AnimationDefinition(fps = 30, fit = "rellenar", preload = true)
+            }
+            syncedConfigs[name]?.let { synced ->
+                def.fps = synced.fps.coerceIn(1, 120)
+                def.scale = synced.scale.coerceIn(0.05f, 2.0f)
+                if (synced.fitMode.isNotBlank()) def.fit = synced.fitMode
+            }
+
             when {
-                Files.isRegularFile(mp4Direct) -> {
+                directVideo != null -> {
                     asyncExecutor.execute {
-                        prewarmLocalVideo(name, mp4Direct, AnimationDefinition(fps = 30, fit = "rellenar", preload = true), null)
+                        prewarmLocalVideo(name, directVideo, def, if (Files.isDirectory(folder)) folder else null)
                         Minecraft.getInstance().execute { finishOne() }
                     }
                 }
+                directAnimImg != null -> {
+                    pendingPrewarmCallbacks.computeIfAbsent(name) { java.util.Collections.synchronizedList(mutableListOf()) }.add(finishOne)
+                    asyncExecutor.execute {
+                        prewarmLocalAnimatedImage(name, directAnimImg, def, if (Files.isDirectory(folder)) folder else null)
+                    }
+                }
                 Files.isDirectory(folder) -> {
-                    val settingsFile = folder.resolve("animation.json")
-                    val def: AnimationDefinition = if (Files.isRegularFile(settingsFile)) {
-                        runCatching {
-                            Files.newBufferedReader(settingsFile).use { gson.fromJson(it, AnimationDefinition::class.java) }
-                        }.getOrNull() ?: AnimationDefinition()
-                    } else {
-                        AnimationDefinition(fps = 30, fit = "rellenar", preload = true)
-                    }
-                    val mp4Sub = Files.list(folder).use { sub ->
-                        val preferred = folder.resolve("video.mp4")
-                        if (Files.isRegularFile(preferred)) preferred else sub
-                            .filter { Files.isRegularFile(it) && it.fileName.toString().lowercase().endsWith(".mp4") }
-                            .sorted()
-                            .findFirst()
-                            .orElse(null)
-                    }
-                    if (mp4Sub != null) {
-                        asyncExecutor.execute {
-                            prewarmLocalVideo(name, mp4Sub, def, folder)
+                    pendingPrewarmCallbacks.computeIfAbsent(name) { java.util.Collections.synchronizedList(mutableListOf()) }.add(finishOne)
+                    asyncExecutor.execute {
+                        prewarmLocalFolder(folder, name, def)
+                        if (!prewarmed.containsKey(name) && !pendingPrewarmCallbacks.containsKey(name)) {
                             Minecraft.getInstance().execute { finishOne() }
-                        }
-                    } else {
-                        pendingPrewarmCallbacks.computeIfAbsent(name) { java.util.Collections.synchronizedList(mutableListOf()) }.add(finishOne)
-                        asyncExecutor.execute {
-                            prewarmLocalFolder(folder, name, def)
-                            if (!prewarmed.containsKey(name) && !pendingPrewarmCallbacks.containsKey(name)) {
-                                Minecraft.getInstance().execute { finishOne() }
-                            }
                         }
                     }
                 }
@@ -1233,9 +1731,15 @@ private object ScreenAnimationClientState {
                 Files.list(root).use { paths ->
                     paths.forEach { entry ->
                         val fileName = entry.fileName.toString()
-                        if (Files.isRegularFile(entry) && fileName.lowercase().endsWith(".mp4")) {
-                            val name = fileName.dropLast(4)
+                        val ext = fileName.substringAfterLast('.', "").lowercase()
+                        if (Files.isRegularFile(entry) && ext in videoExtensions) {
+                            val name = fileName.substringBeforeLast('.')
                             prewarmLocalVideo(name, entry, AnimationDefinition(fps = 30, fit = "rellenar", preload = true), null)
+                        } else if (Files.isRegularFile(entry) && ext in animImageExtensions) {
+                            val name = fileName.substringBeforeLast('.')
+                            if (!prewarmed.containsKey(name)) {
+                                prewarmLocalAnimatedImage(name, entry, AnimationDefinition(fps = 30, fit = "rellenar", preload = true), null)
+                            }
                         } else if (Files.isDirectory(entry)) {
                             val settingsFile = entry.resolve("animation.json")
                             val def: AnimationDefinition = if (Files.isRegularFile(settingsFile)) {
@@ -1245,16 +1749,14 @@ private object ScreenAnimationClientState {
                             } else {
                                 AnimationDefinition(fps = 30, fit = "rellenar", preload = true)
                             }
-                            val mp4 = Files.list(entry).use { sub ->
-                                val preferred = entry.resolve("video.mp4")
-                                if (Files.isRegularFile(preferred)) preferred else sub
-                                    .filter { Files.isRegularFile(it) && it.fileName.toString().lowercase().endsWith(".mp4") }
-                                    .sorted()
-                                    .findFirst()
-                                    .orElse(null)
-                            }
-                            if (mp4 != null) {
-                                prewarmLocalVideo(fileName, mp4, def, entry)
+                            val vid = findLocalVideoPath(fileName)
+                            val animImg = if (vid == null) findLocalAnimatedImagePath(fileName) else null
+                            if (vid != null) {
+                                prewarmLocalVideo(fileName, vid, def, entry)
+                            } else if (animImg != null) {
+                                if (!prewarmed.containsKey(fileName)) {
+                                    prewarmLocalAnimatedImage(fileName, animImg, def, entry)
+                                }
                             } else if (def.precalentar || def.preload || def.precargar) {
                                 if (!prewarmed.containsKey(fileName)) {
                                     prewarmLocalFolder(entry, fileName, def)
@@ -1265,6 +1767,59 @@ private object ScreenAnimationClientState {
                 }
             }
         }
+    }
+
+    private fun prewarmLocalAnimatedImage(name: String, imagePath: Path, settings: AnimationDefinition, folder: Path?) {
+        val bytes = runCatching { Files.readAllBytes(imagePath) }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            Minecraft.getInstance().execute { notifyPrewarmCallbacks(name) }
+            return
+        }
+        val soundCues = mutableListOf<SoundCue>()
+        if (!settings.sound.isNullOrBlank()) {
+            soundCues += SoundCue(
+                sound = settings.sound!!.trim(),
+                frame = settings.soundFrame.coerceAtLeast(0),
+                volume = settings.soundVolume.coerceIn(0.0f, 2.0f),
+                pitch = settings.soundPitch.coerceIn(0.1f, 2.0f)
+            )
+        }
+        settings.sounds?.forEach { cue ->
+            if (cue.sound.isNotBlank()) {
+                soundCues += SoundCue(
+                    sound = cue.sound.trim(),
+                    frame = cue.frame.coerceAtLeast(0),
+                    volume = cue.volume.coerceIn(0.0f, 2.0f),
+                    pitch = cue.pitch.coerceIn(0.1f, 2.0f)
+                )
+            }
+        }
+        val audioBytes = folder?.let { f ->
+            listOf("sound.ogg", "audio.ogg").map { f.resolve(it) }.firstOrNull { Files.isRegularFile(it) }?.let { Files.readAllBytes(it) }
+        }
+        val rawFit = (settings.fit ?: settings.modo ?: "rellenar").lowercase().trim()
+        val fit = when (rawFit) {
+            "rellenar", "cover", "fill_screen", "pantalla_completa", "fullscreen" -> "rellenar"
+            "fill", "stretch", "estirar" -> "fill"
+            else -> "contain"
+        }
+        val scale = (settings.scale ?: 1.0f).coerceIn(0.05f, 2.0f)
+        val task = SlicedUploadTask(
+            transferId = UUID.randomUUID(),
+            animationName = name,
+            frameBytesList = emptyList(),
+            fps = settings.fps.coerceIn(1, 120),
+            scale = scale,
+            fitMode = fit,
+            sounds = soundCues,
+            audioBytes = audioBytes,
+            prewarmOnly = true,
+            animatedMediaBytes = bytes
+        )
+        Minecraft.getInstance().execute {
+            uploadQueue.add(task)
+        }
+        decodeAnimatedMediaIntoQueue(bytes, task, settings.fps)
     }
 
     private fun prewarmLocalVideo(name: String, videoPath: Path, settings: AnimationDefinition, folder: Path?) {

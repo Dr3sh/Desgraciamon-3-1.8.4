@@ -86,8 +86,7 @@ object SkyLogoManager {
             )
         }
 
-        registerAlias("skylogo")
-        registerAlias("d3slogo")
+        registerAlias("logoarena")
     }
 
     private fun trigger(source: CommandSourceStack, heightOffset: Double, forceHere: Boolean): Int {

@@ -229,7 +229,7 @@ data class DailyUiThemeConfig(
 
 data class DailyBonusConfig(
     var title: String = "Recompensa del Dia",
-    var moneyReward: Long = 2500L,
+    var moneyReward: Long = 25000L,
     var itemRewards: MutableList<ItemMissionReward> = mutableListOf(
         ItemMissionReward("cobblemon:rare_candy", 2),
         ItemMissionReward("cobblemon:ultra_ball", 5)

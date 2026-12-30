@@ -4,6 +4,8 @@ import com.cobblemon.mod.common.Cobblemon
 import net.dv8tion.jda.api.JDA
 import net.dv8tion.jda.api.JDABuilder
 import net.dv8tion.jda.api.Permission
+import net.dv8tion.jda.api.entities.Activity
+import net.dv8tion.jda.api.events.session.ReadyEvent
 import net.dv8tion.jda.api.events.session.ShutdownEvent
 import net.dv8tion.jda.api.hooks.ListenerAdapter
 import net.dv8tion.jda.api.interactions.commands.DefaultMemberPermissions
@@ -13,12 +15,20 @@ import net.dv8tion.jda.api.interactions.commands.build.OptionData
 import net.dv8tion.jda.api.interactions.commands.build.SubcommandData
 import net.dv8tion.jda.api.requests.GatewayIntent
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 object DiscordBotService {
     @Volatile
     private var jda: JDA? = null
     @Volatile
     private var isFallback = false
+    @Volatile
+    private var statusScheduler: ScheduledExecutorService? = null
+    @Volatile
+    private var skinCleanupScheduler: ScheduledExecutorService? = null
 
     fun start(config: DiscordBridgeConfig) {
         if (config.botToken.isBlank()) return
@@ -32,6 +42,11 @@ object DiscordBotService {
             val builder = JDABuilder.createDefault(config.botToken)
                 .addEventListeners(DiscordBotListener(config))
                 .addEventListeners(object : ListenerAdapter() {
+                    override fun onReady(event: ReadyEvent) {
+                        startStatusRotator(event.jda, config)
+                        startSkinChannelCleaner(event.jda, config)
+                    }
+
                     override fun onShutdown(event: ShutdownEvent) {
                         val code = event.closeCode?.code ?: 0
                         if (code == 4014 && withMessageContent && !isFallback) {
@@ -57,7 +72,56 @@ object DiscordBotService {
         }
     }
 
+    private fun startStatusRotator(activeJda: JDA, config: DiscordBridgeConfig) {
+        statusScheduler?.shutdownNow()
+        val intervalSec = config.statusIntervalSeconds.coerceIn(10, 300).toLong()
+        val stepCounter = AtomicInteger(0)
+        val phraseIndex = AtomicInteger(0)
+
+        val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "desgraciamon-discord-status").apply { isDaemon = true }
+        }
+        statusScheduler = scheduler
+
+        val task = Runnable {
+            runCatching {
+                val step = stepCounter.getAndIncrement()
+                val online = DiscordBridgeRuntime.server?.playerList?.playerCount ?: 0
+                val text = if (step % 2 == 1 && online > 0) {
+                    "Jugadores conectados: $online"
+                } else {
+                    val phrases = config.parsedStatusMessages()
+                    val idx = phraseIndex.getAndIncrement()
+                    phrases[Math.floorMod(idx, phrases.size)]
+                }
+                activeJda.presence.setActivity(Activity.customStatus(text))
+            }
+        }
+        scheduler.scheduleWithFixedDelay(task, 0L, intervalSec, TimeUnit.SECONDS)
+    }
+
+    private fun startSkinChannelCleaner(activeJda: JDA, config: DiscordBridgeConfig) {
+        skinCleanupScheduler?.shutdownNow()
+        val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "desgraciamon-discord-skin-cleaner").apply { isDaemon = true }
+        }
+        skinCleanupScheduler = scheduler
+
+        val task = Runnable {
+            runCatching {
+                DiscordBotListener.refreshSkinChannelMessage(activeJda, config)
+            }.onFailure { err ->
+                DiscordBridgeMod.logger.warn("Error en limpieza periódica del canal de skins: ${err.message}")
+            }
+        }
+        scheduler.scheduleWithFixedDelay(task, 2L, 2L, TimeUnit.HOURS)
+    }
+
     fun stop() {
+        statusScheduler?.shutdownNow()
+        statusScheduler = null
+        skinCleanupScheduler?.shutdownNow()
+        skinCleanupScheduler = null
         jda?.shutdownNow()
         jda = null
     }

@@ -1,11 +1,14 @@
 package com.desgraciamon.biomelocator
 
+import com.cobblemon.mod.common.api.pokemon.PokemonProperties
 import com.cobblemon.mod.common.api.pokemon.PokemonSpecies
 import com.cobblemon.mod.common.client.gui.ProfileTransformType
 import com.cobblemon.mod.common.client.gui.drawProfilePokemon
 import com.cobblemon.mod.common.client.render.models.blockbench.FloatingState
 import com.cobblemon.mod.common.entity.PoseType
+import com.cobblemon.mod.common.item.PokemonItem
 import com.cobblemon.mod.common.pokemon.RenderablePokemon
+import com.mojang.blaze3d.systems.RenderSystem
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.EditBox
@@ -13,8 +16,11 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.world.item.ItemStack
 import org.joml.Quaternionf
 import java.text.Collator
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Component.literal("Codex de Hábitats & Expediciones")) {
@@ -38,13 +44,27 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
         graphics.enableScissor(sx1, sy1, sx2, sy2)
     }
 
+    private data class CachedSpawnModel(
+        val renderable: RenderablePokemon,
+        val state: FloatingState
+    )
+
     private val openedAtNanos = System.nanoTime()
-    private val cardStates = mutableMapOf<String, FloatingState>()
+    private val spawnItemCache = HashMap<String, ItemStack>()
+    private val spawnModelCache = HashMap<String, CachedSpawnModel?>()
+    private val displayBiomeNameCache = HashMap<String, String>()
+    private val historyDateFormat = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+
+    private var cachedBiomesKey: String = ""
+    private var cachedFilteredBiomes: List<BiomeLocatorPackets.BiomeEntryData> = emptyList()
+    private var cachedSpawnsKey: String = ""
+    private var cachedFilteredSpawns: List<CobblemonSpawnIntegration.BiomePokemonSpawnEntry> = emptyList()
 
     private var selectedDimension: String = "overworld"
     private var selectedCategory: String = "ALL"
     private var selectedRarityFilter: String = "ALL"
     private var onlyRegisteredFilter: Boolean = false
+    private var showHistoryView: Boolean = false
     private var searchQuery: String = ""
     private var pendingPokemonSearchQuery: String = ""
     private var pendingPokemonSearchAtMs: Long = 0L
@@ -52,25 +72,27 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
     private var searchBox: EditBox? = null
 
     private fun resolveDisplayBiomeName(id: String, fallbackName: String = ""): String {
-        val res = ResourceLocation.tryParse(id.trim())
-        if (res != null) {
-            val lang = Language.getInstance()
-            val dotKey = "biome.${res.namespace}.${res.path.replace('/', '.')}"
-            if (lang.has(dotKey)) {
-                val translated = lang.getOrDefault(dotKey)
-                if (translated.isNotBlank() && translated != dotKey && !translated.contains('/')) {
-                    return translated
+        return displayBiomeNameCache.computeIfAbsent(id) {
+            val res = ResourceLocation.tryParse(id.trim())
+            if (res != null) {
+                val lang = Language.getInstance()
+                val dotKey = "biome.${res.namespace}.${res.path.replace('/', '.')}"
+                if (lang.has(dotKey)) {
+                    val translated = lang.getOrDefault(dotKey)
+                    if (translated.isNotBlank() && translated != dotKey && !translated.contains('/')) {
+                        return@computeIfAbsent translated
+                    }
+                }
+                val slashKey = "biome.${res.namespace}.${res.path}"
+                if (lang.has(slashKey)) {
+                    val translated = lang.getOrDefault(slashKey)
+                    if (translated.isNotBlank() && translated != slashKey) {
+                        return@computeIfAbsent translated.substringAfterLast('/')
+                    }
                 }
             }
-            val slashKey = "biome.${res.namespace}.${res.path}"
-            if (lang.has(slashKey)) {
-                val translated = lang.getOrDefault(slashKey)
-                if (translated.isNotBlank() && translated != slashKey) {
-                    return translated.substringAfterLast('/')
-                }
-            }
+            BiomeLocatorServer.translateBiomeName(id, fallbackName)
         }
-        return BiomeLocatorServer.translateBiomeName(id, fallbackName)
     }
 
     private fun getLeftListY(top: Int = 0): Int = if (searchQuery.isNotBlank()) top + 99 else top + 80
@@ -164,17 +186,21 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
     }
 
     fun onSyncUpdated() {
+        cachedBiomesKey = ""
         recalculateLeftScroll()
         recalculateRightScroll()
     }
 
     fun onSpawnsReceived(biomeId: String) {
+        cachedBiomesKey = ""
+        cachedSpawnsKey = ""
         if (selectedBiome?.id == biomeId) {
             recalculateRightScroll()
         }
     }
 
     fun onPokemonSearchResults(query: String, pokemonName: String, biomeIds: Set<String>) {
+        cachedBiomesKey = ""
         if (searchQuery == query.trim().lowercase()) {
             recalculateLeftScroll()
             autoSelectOnSearch()
@@ -182,8 +208,10 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
     }
 
     private fun selectBiome(biome: BiomeLocatorPackets.BiomeEntryData) {
+        showHistoryView = false
         selectedBiome = biome
         rightScrollOffset = 0.0
+        cachedSpawnsKey = ""
         if (!BiomeLocatorClientState.biomeSpawnsCache.containsKey(biome.id)) {
             BiomeLocatorClientState.requestSpawns(biome.id)
         }
@@ -206,31 +234,33 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
     }
 
     private fun recalculateRightScroll() {
+        val visibleHeight = 222
+        if (showHistoryView) {
+            val totalRows = BiomeLocatorClientState.coordinateHistory.size
+            val rowH = 38
+            rightMaxScroll = maxOf(0.0, (totalRows * rowH - visibleHeight).toDouble())
+            rightScrollOffset = rightScrollOffset.coerceIn(0.0, rightMaxScroll)
+            return
+        }
         val spawns = getFilteredSpawns()
         val totalRows = (spawns.size + 1) / 2
         val cardH = 50
         val cardGap = 5
-        val visibleHeight = 222
         rightMaxScroll = maxOf(0.0, (totalRows * (cardH + cardGap) - visibleHeight).toDouble())
         rightScrollOffset = rightScrollOffset.coerceIn(0.0, rightMaxScroll)
     }
 
     private fun getFilteredBiomes(): List<BiomeLocatorPackets.BiomeEntryData> {
         val hasPokemonMatch = BiomeLocatorClientState.matchedPokemonQuery == searchQuery && BiomeLocatorClientState.matchedPokemonBiomeIds.isNotEmpty()
+        val key = "${BiomeLocatorClientState.allBiomes.size}|${BiomeLocatorClientState.unlockedBiomes.size}|$selectedDimension|$selectedCategory|$onlyRegisteredFilter|$searchQuery|$hasPokemonMatch|${BiomeLocatorClientState.matchedPokemonBiomeIds.size}|${BiomeLocatorClientState.biomeSpawnsCache.size}"
+        if (key == cachedBiomesKey) return cachedFilteredBiomes
 
-        return BiomeLocatorClientState.allBiomes.filter { b ->
-            // Filter by dimension
+        val result = BiomeLocatorClientState.allBiomes.filter { b ->
             if (b.dimension.lowercase() != selectedDimension.lowercase()) return@filter false
-
-            // Filter by already-registered biomes
             if (onlyRegisteredFilter && !BiomeLocatorClientState.isBiomeUnlocked(b.id)) return@filter false
-
-            // Filter by category
             if (selectedCategory != "ALL") {
                 if (!b.category.contains(selectedCategory, ignoreCase = true)) return@filter false
             }
-
-            // Filter by Pokémon match or Biome search query (matches both Spanish and English biome/Pokémon names)
             if (searchQuery.isNotBlank()) {
                 val spanishName = resolveDisplayBiomeName(b.id, b.name).lowercase()
                 val englishWords = b.id.substringAfter(':').substringAfterLast('/').replace('_', ' ').lowercase()
@@ -246,24 +276,27 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
                 val matchRemotePokemon = hasPokemonMatch && BiomeLocatorClientState.matchedPokemonBiomeIds.contains(b.id)
                 if (!matchBiome && !matchLocalSpawn && !matchRemotePokemon) return@filter false
             }
-
             true
         }.sortedWith { a, b ->
             SPANISH_COLLATOR.compare(resolveDisplayBiomeName(a.id, a.name), resolveDisplayBiomeName(b.id, b.name))
         }
+        cachedBiomesKey = key
+        cachedFilteredBiomes = result
+        return result
     }
 
     private fun getFilteredSpawns(): List<CobblemonSpawnIntegration.BiomePokemonSpawnEntry> {
         val biome = selectedBiome ?: return emptyList()
         val allSpawns = BiomeLocatorClientState.biomeSpawnsCache[biome.id] ?: return emptyList()
+        val q = searchQuery
+        val key = "${biome.id}|${allSpawns.size}|$q"
+        if (key == cachedSpawnsKey) return cachedFilteredSpawns
 
-        // Deduplicar por especie/aspecto (ya no se muestran variantes por rareza ni condiciones)
         val deduplicated = allSpawns.distinctBy {
             "${it.speciesId.lowercase()}#${it.aspects.map { a -> a.lowercase() }.sorted().joinToString(",")}"
         }
 
-        val q = searchQuery
-        return deduplicated.sortedWith(Comparator { a, b ->
+        val result = deduplicated.sortedWith(Comparator { a, b ->
             if (q.isNotBlank()) {
                 val hitA = a.displayName.lowercase().contains(q) || a.speciesId.lowercase().contains(q)
                 val hitB = b.displayName.lowercase().contains(q) || b.speciesId.lowercase().contains(q)
@@ -271,6 +304,9 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
             }
             SPANISH_COLLATOR.compare(a.displayName, b.displayName)
         })
+        cachedSpawnsKey = key
+        cachedFilteredSpawns = result
+        return result
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
@@ -486,16 +522,24 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
             currentPillX += pw + 4
         }
 
-        // 3b. "Biomas ya registrados" Filter Toggle (Left Column, below search bar)
+        // 3b. "Registrados" + "Historial" Toggle Row (Left Column, below search bar)
         val regFilterX = left + 14
         val regFilterY = top + 61
-        val regFilterW = 214
+        val regFilterW = 132
         val regFilterH = 16
         if (mouseX >= regFilterX && mouseX <= regFilterX + regFilterW && mouseY >= regFilterY && mouseY <= regFilterY + regFilterH) {
             onlyRegisteredFilter = !onlyRegisteredFilter
             leftScrollOffset = 0.0
             recalculateLeftScroll()
             autoSelectOnSearch()
+            return true
+        }
+        val histBtnX = regFilterX + regFilterW + 4
+        val histBtnW = 78
+        if (mouseX >= histBtnX && mouseX <= histBtnX + histBtnW && mouseY >= regFilterY && mouseY <= regFilterY + regFilterH) {
+            showHistoryView = !showHistoryView
+            rightScrollOffset = 0.0
+            recalculateRightScroll()
             return true
         }
 
@@ -521,10 +565,32 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
             }
         }
 
-        // 5. Right Inspector Actions (Action Button & Rarity Tabs)
+        // 5. Right Inspector Actions (History list or Biome Actions)
         val rightX = left + 242
         val rightY = top + 68
         val rightW = panelWidth - 256
+        val rightH = panelHeight - 78
+
+        if (showHistoryView) {
+            val histListY = rightY + 36
+            val histListH = rightH - 40
+            if (mouseX >= rightX + 2 && mouseX <= rightX + rightW - 2 && mouseY >= histListY && mouseY <= histListY + histListH) {
+                val history = BiomeLocatorClientState.coordinateHistory
+                val rowH = 38
+                for (i in history.indices) {
+                    val cy = histListY + 4 + i * rowH - rightScrollOffset.toInt()
+                    if (cy + 34 < histListY || cy > histListY + histListH) continue
+                    val btnW = 58
+                    val btnX = rightX + rightW - btnW - 14
+                    val btnY = cy + 8
+                    if (mouseX >= btnX && mouseX <= btnX + btnW && mouseY >= btnY && mouseY <= btnY + 18) {
+                        BiomeLocatorClientState.requestTrackCoords(history[i])
+                        return true
+                    }
+                }
+            }
+            return super.mouseClicked(mouseX, mouseY, button)
+        }
 
         selectedBiome?.let { b ->
             val isUnlocked = BiomeLocatorClientState.isBiomeUnlocked(b.id)
@@ -572,12 +638,16 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
         // No-op to avoid double/delayed blur passes
     }
 
-    override fun render(graphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        // 1. Blur only the 3D game world in the background
-        renderBlurredBackground(partialTick)
+    private fun currentOpeningScale(): Float {
+        val progress = ((System.nanoTime() - openedAtNanos) / 280_000_000.0f).coerceIn(0f, 1f)
+        if (progress >= 1.0f) return 1.0f
+        val ease = 1f - (1f - progress).let { it * it * it }
+        return 0.08f + 0.92f * ease
+    }
 
-        // 2. Dim background with warm dark tint
-        graphics.fill(0, 0, width, height, 0xB40C0A09.toInt())
+    override fun render(graphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        // 1. Dim background with warm dark tint (skip heavy blur shader for low-end PC responsiveness)
+        graphics.fill(0, 0, width, height, 0xCC0C0A09.toInt())
 
         val localMouseX = ((mouseX - renderX) / uiScale).toInt()
         val localMouseY = ((mouseY - renderY) / uiScale).toInt()
@@ -594,10 +664,8 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
             pose.scale(uiScale, uiScale, 1.0f)
 
             // Opening animation ease (Guild pop-in)
-            val progress = ((System.nanoTime() - openedAtNanos) / 280_000_000.0f).coerceIn(0f, 1f)
-            if (progress < 1.0f) {
-                val ease = 1f - (1f - progress).let { it * it * it }
-                val scale = 0.08f + 0.92f * ease
+            val scale = currentOpeningScale()
+            if (scale < 1.0f) {
                 val cx = BASE_W / 2f
                 val cy = BASE_H / 2f
                 pose.translate(cx, cy, 0f)
@@ -769,10 +837,11 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
         val listX = left + 14
         val listW = 214
 
-        // "Biomas ya registrados" Filter Toggle Button
+        // "Registrados" + "Historial" Toggle Row
         val regFilterY = top + 61
         val regFilterH = 16
-        val regHover = mouseX >= listX && mouseX <= listX + listW && mouseY >= regFilterY && mouseY <= regFilterY + regFilterH
+        val regFilterW = 132
+        val regHover = mouseX >= listX && mouseX <= listX + regFilterW && mouseY >= regFilterY && mouseY <= regFilterY + regFilterH
         val registeredInDim = BiomeLocatorClientState.allBiomes.count {
             it.dimension.lowercase() == selectedDimension.lowercase() && BiomeLocatorClientState.isBiomeUnlocked(it.id)
         }
@@ -788,10 +857,24 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
         }
         val regTextCol = if (onlyRegisteredFilter) 0xFF9DE6A6.toInt() else 0xFFBCA789.toInt()
         val regPrefix = if (onlyRegisteredFilter) "✔ " else "☐ "
-        graphics.fill(listX, regFilterY, listX + listW, regFilterY + regFilterH, regBg)
-        drawBorder(graphics, listX, regFilterY, listW, regFilterH, regBorder)
-        val regLabel = font.plainSubstrByWidth("${regPrefix}Biomas ya registrados ($registeredInDim)", listW - 10)
-        graphics.drawString(font, regLabel, listX + 5, regFilterY + 4, regTextCol, false)
+        graphics.fill(listX, regFilterY, listX + regFilterW, regFilterY + regFilterH, regBg)
+        drawBorder(graphics, listX, regFilterY, regFilterW, regFilterH, regBorder)
+        val regLabel = font.plainSubstrByWidth("${regPrefix}Registrados ($registeredInDim)", regFilterW - 8)
+        graphics.drawString(font, regLabel, listX + 4, regFilterY + 4, regTextCol, false)
+
+        val histX = listX + regFilterW + 4
+        val histW = 78
+        val histHover = mouseX >= histX && mouseX <= histX + histW && mouseY >= regFilterY && mouseY <= regFilterY + regFilterH
+        val histBg = when {
+            showHistoryView -> 0xFF4A3724.toInt()
+            histHover -> 0xFF2A2016.toInt()
+            else -> 0xFF1A1410.toInt()
+        }
+        val histBorder = if (showHistoryView) 0xFFD4AF37.toInt() else if (histHover) 0xFF5A432F.toInt() else 0xFF3D2D1E.toInt()
+        val histTextCol = if (showHistoryView) 0xFFFFE8A3.toInt() else 0xFFBCA789.toInt()
+        graphics.fill(histX, regFilterY, histX + histW, regFilterY + regFilterH, histBg)
+        drawBorder(graphics, histX, regFilterY, histW, regFilterH, histBorder)
+        graphics.drawCenteredString(font, "Historial (${BiomeLocatorClientState.coordinateHistory.size})", histX + histW / 2, regFilterY + 4, histTextCol)
 
         // Clean Search Banner handling (never overlaps searchBox or filter toggle)
         val hasPokemonMatch = BiomeLocatorClientState.matchedPokemonQuery == searchQuery && BiomeLocatorClientState.matchedPokemonName.isNotBlank()
@@ -890,6 +973,11 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
         // Frame
         graphics.fill(rightX, rightY, rightX + rightW, rightY + rightH, 0xFF14100D.toInt())
         drawBorder(graphics, rightX, rightY, rightW, rightH, 0xFF3A2D22.toInt())
+
+        if (showHistoryView) {
+            renderHistoryPanel(graphics, rightX, rightY, rightW, rightH, mouseX, mouseY)
+            return
+        }
 
         val biome = selectedBiome
         if (biome == null) {
@@ -995,102 +1083,66 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
                     // Left decorative gold strip (sin colores de rareza)
                     graphics.fill(cx, cy, cx + 3, cy + cardH, if (isSearchHit) 0xFFFFD700.toInt() else 0xFFC59B27.toInt())
 
-                    // 3D Mini Pokemon Specimen Frame (upper-left)
+                    // Modelo 3D cacheado en miniatura con fallback a sprite 2D si falla
                     val modelBoxX = cx + 6
                     val modelBoxY = cy + 6
                     val modelBoxSize = 38
                     graphics.fill(modelBoxX, modelBoxY, modelBoxX + modelBoxSize, modelBoxY + modelBoxSize, 0xFF100D0B.toInt())
                     drawBorder(graphics, modelBoxX, modelBoxY, modelBoxSize, modelBoxSize, 0xFF2B2017.toInt())
 
-                    // STRICT SCISSOR FOR MODEL BOX: Prevents 3D model from EVER drawing outside the 38x38 box!
-                    enableScaledScissor(graphics, modelBoxX + 1, modelBoxY + 1, modelBoxX + modelBoxSize - 1, modelBoxY + modelBoxSize - 1)
-                    try {
-                        val rawRes = ResourceLocation.tryParse(spawn.speciesId.lowercase())
-                            ?: ResourceLocation.fromNamespaceAndPath("cobblemon", spawn.speciesId.lowercase())
-                        val speciesObj = PokemonSpecies.getByIdentifier(rawRes) ?: run {
-                            val cleanPath = rawRes.path
-                                .replace("_galarian", "").replace("-galarian", "").replace("_galar", "").replace("-galar", "")
-                                .replace("_alolan", "").replace("-alolan", "").replace("_alola", "").replace("-alola", "")
-                                .replace("_hisuian", "").replace("-hisuian", "").replace("_hisui", "").replace("-hisui", "")
-                                .replace("_paldean", "").replace("-paldean", "").replace("_paldea", "").replace("-paldea", "")
-                            PokemonSpecies.getByIdentifier(ResourceLocation.fromNamespaceAndPath(rawRes.namespace, cleanPath))
-                        }
-
-                        val aspects = mutableSetOf<String>()
-                        aspects.addAll(spawn.aspects.map { it.lowercase() })
-                        val checkStr = "${spawn.speciesId} ${spawn.displayName} ${spawn.aspects.joinToString(" ")}".lowercase()
-                        if (checkStr.contains("galar")) {
-                            aspects.add("galarian")
-                            aspects.add("galar")
-                        }
-                        if (checkStr.contains("hisui")) {
-                            aspects.add("hisuian")
-                            aspects.add("hisui")
-                        }
-                        if (checkStr.contains("alola")) {
-                            aspects.add("alolan")
-                            aspects.add("alola")
-                        }
-                        if (checkStr.contains("paldea")) {
-                            aspects.add("paldean")
-                            aspects.add("paldea")
-                        }
-                        if (checkStr.contains("valencia")) aspects.add("valencian")
-
-                        if (speciesObj != null) {
-                            val matchedForm = speciesObj.forms.firstOrNull { f ->
-                                val fn = f.name.lowercase()
-                                (aspects.contains("galarian") && (fn == "galar" || fn == "galarian")) ||
-                                    (aspects.contains("hisuian") && (fn == "hisui" || fn == "hisuian")) ||
-                                    (aspects.contains("alolan") && (fn == "alola" || fn == "alolan")) ||
-                                    (aspects.contains("paldean") && (fn == "paldea" || fn == "paldean"))
-                            }
-                            if (matchedForm != null) {
-                                aspects.addAll(matchedForm.aspects.map { it.lowercase() })
-                            }
-                        }
-
-                        val stateKey = "${spawn.speciesId}#${aspects.sorted().joinToString(",")}"
-                        val cardState = cardStates.getOrPut(stateKey) { FloatingState() }
-                        cardState.currentAspects = aspects
-
-                        val cardRotation = Quaternionf()
-                            .rotationY(Math.toRadians(animAngle.toDouble()).toFloat())
-                            .rotateX(Math.toRadians(8.0).toFloat())
-
-                        graphics.pose().pushPose()
+                    var rendered3d = false
+                    val cachedModel = getCachedSpawnModel(spawn)
+                    val clipX1 = maxOf(rightX + 2, modelBoxX + 1)
+                    val clipY1 = maxOf(spawnsListY, modelBoxY + 1)
+                    val clipX2 = minOf(rightX + rightW - 2, modelBoxX + modelBoxSize - 1)
+                    val clipY2 = minOf(spawnsListY + spawnsListH, modelBoxY + modelBoxSize - 1)
+                    if (cachedModel != null && clipX2 > clipX1 && clipY2 > clipY1) {
+                        graphics.flush()
+                        RenderSystem.enableDepthTest()
+                        enableScaledScissor(graphics, clipX1, clipY1, clipX2, clipY2)
+                        val pose = graphics.pose()
+                        pose.pushPose()
                         try {
-                            graphics.pose().translate(modelBoxX + modelBoxSize / 2f, modelBoxY + 5.5f, 100f)
-                            if (speciesObj != null) {
-                                drawProfilePokemon(
-                                    renderablePokemon = RenderablePokemon(speciesObj, aspects),
-                                    matrixStack = graphics.pose(),
-                                    rotation = cardRotation,
-                                    poseType = PoseType.STAND,
-                                    state = cardState,
-                                    partialTicks = partialTick,
-                                    scale = 14.0f,
-                                    profileTransformType = ProfileTransformType.PROFILE
-                                )
-                            } else {
-                                drawProfilePokemon(
-                                    species = rawRes,
-                                    matrixStack = graphics.pose(),
-                                    rotation = cardRotation,
-                                    poseType = PoseType.STAND,
-                                    state = cardState,
-                                    partialTicks = partialTick,
-                                    scale = 14.0f,
-                                    profileTransformType = ProfileTransformType.PROFILE
-                                )
-                            }
+                            val modelCenterX = modelBoxX + modelBoxSize / 2.0
+                            val modelTranslateY = modelBoxY + 5.0
+                            pose.translate(modelCenterX, modelTranslateY, 150.0)
+                            pose.scale(1.0f, 1.0f, uiScale * currentOpeningScale())
+                            val rotation = Quaternionf().rotationXYZ(
+                                Math.toRadians(13.0).toFloat(),
+                                Math.toRadians(animAngle.toDouble()).toFloat(),
+                                0f
+                            )
+                            cachedModel.state.currentAspects = cachedModel.renderable.aspects
+                            drawProfilePokemon(
+                                renderablePokemon = cachedModel.renderable,
+                                matrixStack = pose,
+                                rotation = rotation,
+                                poseType = PoseType.PROFILE,
+                                state = cachedModel.state,
+                                partialTicks = partialTick,
+                                scale = 11.5f,
+                                profileTransformType = ProfileTransformType.SUMMARY
+                            )
+                            rendered3d = true
+                        } catch (_: Throwable) {
+                            rendered3d = false
                         } finally {
+                            pose.popPose()
+                            graphics.flush()
+                            graphics.disableScissor()
+                            RenderSystem.disableDepthTest()
+                        }
+                    }
+
+                    if (!rendered3d) {
+                        val itemStack = getCachedSpawnItem(spawn)
+                        if (!itemStack.isEmpty) {
+                            graphics.pose().pushPose()
+                            graphics.pose().translate((modelBoxX + 3).toFloat(), (modelBoxY + 3).toFloat(), 0f)
+                            graphics.pose().scale(2.0f, 2.0f, 1.0f)
+                            graphics.renderItem(itemStack, 0, 0)
                             graphics.pose().popPose()
                         }
-                        graphics.flush()
-                    } catch (_: Throwable) {
-                    } finally {
-                        graphics.disableScissor()
                     }
 
                     // Solo nombre del Pokémon (sin rarezas, probabilidades ni condiciones)
@@ -1160,6 +1212,137 @@ class BiomeLocatorScreen(private val previousScreen: Screen? = null) : Screen(Co
                     graphics.renderComponentTooltip(font, tooltip, screenMouseX, screenMouseY)
                 }
             }
+        }
+    }
+
+    private fun getCachedSpawnModel(spawn: CobblemonSpawnIntegration.BiomePokemonSpawnEntry): CachedSpawnModel? {
+        val key = "${spawn.speciesId}#${spawn.aspects.sorted().joinToString(",")}"
+        if (spawnModelCache.containsKey(key)) return spawnModelCache[key]
+
+        val built = runCatching {
+            val baseSpecies = spawn.speciesId.substringAfter(':').substringBefore('#').lowercase()
+                .replace("_galarian", "").replace("-galarian", "").replace("_galar", "").replace("-galar", "")
+                .replace("_alolan", "").replace("-alolan", "").replace("_alola", "").replace("-alola", "")
+                .replace("_hisuian", "").replace("-hisuian", "").replace("_hisui", "").replace("-hisui", "")
+                .replace("_paldean", "").replace("-paldean", "").replace("_paldea", "").replace("-paldea", "")
+            val namespace = if (':' in spawn.speciesId) spawn.speciesId.substringBefore(':').lowercase() else "cobblemon"
+            val speciesRes = ResourceLocation.tryParse("$namespace:$baseSpecies") ?: return@runCatching null
+            val species = PokemonSpecies.getByIdentifier(speciesRes) ?: return@runCatching null
+
+            val aspects = LinkedHashSet<String>()
+            for (aspect in spawn.aspects) {
+                val clean = aspect.trim().lowercase()
+                if (clean.isNotBlank()) aspects.add(clean)
+            }
+
+            val rawForm = spawn.speciesId.substringAfter('#', "").trim()
+            val checkStr = "${spawn.speciesId} ${spawn.displayName} ${spawn.aspects.joinToString(" ")}".lowercase()
+            val regionalTokens = buildList {
+                if (checkStr.contains("galar")) add("galar")
+                if (checkStr.contains("hisui")) add("hisui")
+                if (checkStr.contains("alola")) add("alola")
+                if (checkStr.contains("paldea")) add("paldea")
+            }
+
+            val matchedForm = species.forms.firstOrNull { form ->
+                (rawForm.isNotBlank() && (form.formOnlyShowdownId().equals(rawForm, true) || form.name.equals(rawForm, true))) ||
+                    regionalTokens.any { tok -> form.name.contains(tok, true) || form.formOnlyShowdownId().contains(tok, true) }
+            }
+            if (matchedForm != null) {
+                aspects.addAll(matchedForm.aspects)
+            }
+
+            val aspectSet = aspects.toSet()
+            val renderable = RenderablePokemon(species, aspectSet)
+            val state = FloatingState().also { it.currentAspects = aspectSet }
+            CachedSpawnModel(renderable, state)
+        }.getOrNull()
+
+        spawnModelCache[key] = built
+        return built
+    }
+
+    private fun getCachedSpawnItem(spawn: CobblemonSpawnIntegration.BiomePokemonSpawnEntry): ItemStack {
+        val key = "${spawn.speciesId}#${spawn.aspects.sorted().joinToString(",")}"
+        return spawnItemCache.computeIfAbsent(key) {
+            runCatching {
+                val baseSpecies = spawn.speciesId.substringAfter(':').substringBefore('#').lowercase()
+                    .replace("_galarian", "").replace("-galarian", "").replace("_galar", "").replace("-galar", "")
+                    .replace("_alolan", "").replace("-alolan", "").replace("_alola", "").replace("-alola", "")
+                    .replace("_hisuian", "").replace("-hisuian", "").replace("_hisui", "").replace("-hisui", "")
+                    .replace("_paldean", "").replace("-paldean", "").replace("_paldea", "").replace("-paldea", "")
+                val query = StringBuilder(baseSpecies)
+                val checkStr = "${spawn.speciesId} ${spawn.displayName} ${spawn.aspects.joinToString(" ")}".lowercase()
+                if (checkStr.contains("galar")) query.append(" galarian")
+                if (checkStr.contains("hisui")) query.append(" hisuian")
+                if (checkStr.contains("alola")) query.append(" alolan")
+                if (checkStr.contains("paldea")) query.append(" paldean")
+                val props = PokemonProperties.Companion.parse(query.toString())
+                PokemonItem.from(props, 1)
+            }.getOrDefault(ItemStack.EMPTY)
+        }
+    }
+
+    private fun renderHistoryPanel(graphics: GuiGraphics, rightX: Int, rightY: Int, rightW: Int, rightH: Int, mouseX: Int, mouseY: Int) {
+        graphics.drawString(font, "Historial de Coordenadas", rightX + 8, rightY + 8, 0xFFFFFAEB.toInt(), false)
+        graphics.drawString(font, "Registro personal de biomas localizados", rightX + 8, rightY + 20, 0xFF9E8B75.toInt(), false)
+        graphics.fill(rightX + 6, rightY + 32, rightX + rightW - 6, rightY + 33, 0xFF3A2D22.toInt())
+
+        val histListY = rightY + 36
+        val histListH = rightH - 40
+        val history = BiomeLocatorClientState.coordinateHistory
+        if (history.isEmpty()) {
+            graphics.drawCenteredString(font, "Aún no has rastreado ningún bioma.", rightX + rightW / 2, histListY + 40, 0xFF7A6A5C.toInt())
+            return
+        }
+
+        enableScaledScissor(graphics, rightX + 2, histListY, rightX + rightW - 2, histListY + histListH)
+        try {
+            val rowH = 38
+            for (i in history.indices) {
+                val rec = history[i]
+                val cy = histListY + 4 + i * rowH - rightScrollOffset.toInt()
+                if (cy + 34 < histListY || cy > histListY + histListH) continue
+
+                val cardX = rightX + 6
+                val cardW = rightW - 18
+                graphics.fill(cardX, cy, cardX + cardW, cy + 34, 0xFF19130F.toInt())
+                drawBorder(graphics, cardX, cy, cardW, 34, 0xFF3A2D22.toInt())
+                graphics.fill(cardX, cy, cardX + 3, cy + 34, 0xFFD4AF37.toInt())
+
+                val btnW = 58
+                val btnX = cardX + cardW - btnW - 6
+                val btnY = cy + 8
+                val hoveredBtn = mouseX >= btnX && mouseX <= btnX + btnW && mouseY >= btnY && mouseY <= btnY + 18
+                graphics.fill(btnX, btnY, btnX + btnW, btnY + 18, if (hoveredBtn) 0xFF3D6B58.toInt() else 0xFF2C5243.toInt())
+                drawBorder(graphics, btnX, btnY, btnW, 18, 0xFF5BC0A7.toInt())
+                graphics.drawCenteredString(font, "Rastrear", btnX + btnW / 2, btnY + 5, 0xFFFFFFFF.toInt())
+
+                val dimLabel = when (rec.dimension.lowercase()) {
+                    "nether" -> "Nether"
+                    "end" -> "End"
+                    else -> "Overworld"
+                }
+                val title = font.plainSubstrByWidth(resolveDisplayBiomeName(rec.biomeId, rec.biomeName), (btnX - cardX - 14).coerceAtLeast(40))
+                graphics.drawString(font, title, cardX + 8, cy + 5, 0xFFFFFAEB.toInt(), false)
+                val dateStr = if (rec.foundAtMs > 0L) historyDateFormat.format(Date(rec.foundAtMs)) else ""
+                val coordsLine = font.plainSubstrByWidth("$dimLabel · X:${rec.x} Y:${rec.y} Z:${rec.z} · $dateStr", (btnX - cardX - 14).coerceAtLeast(40))
+                graphics.drawString(font, coordsLine, cardX + 8, cy + 19, 0xFF9E8B75.toInt(), false)
+            }
+        } finally {
+            graphics.disableScissor()
+        }
+
+        if (rightMaxScroll > 0) {
+            val barW = 6
+            val barH = histListH
+            val barX = rightX + rightW - 7
+            val barY = histListY
+            val thumbH = maxOf(16, (barH * (histListH / (rightMaxScroll + histListH))).toInt())
+            val thumbY = barY + ((barH - thumbH) * (rightScrollOffset / rightMaxScroll)).toInt()
+            graphics.fill(barX, barY, barX + barW, barY + barH, 0xFF19130F.toInt())
+            graphics.fill(barX, thumbY, barX + barW, thumbY + thumbH, 0xFFD4AF37.toInt())
+            graphics.renderOutline(barX, thumbY, barW, thumbH, 0xFFF3E9D2.toInt())
         }
     }
 

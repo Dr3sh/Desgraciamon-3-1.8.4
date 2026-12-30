@@ -154,7 +154,7 @@ object GtsZoneClient {
         val popScale = 1.75f + (1f - alpha.coerceAtMost(1f)) * 0.10f
         matrices.scale(popScale, popScale, 1.0f)
 
-        val titleText = "MERCADO GLOBAL GTS"
+        val titleText = "MERCADO"
         val titleW = font.width(titleText)
 
         val titleColor = (alphaByte shl 24) or 0xFFD700

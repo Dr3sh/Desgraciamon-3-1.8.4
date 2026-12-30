@@ -48,6 +48,8 @@ object MarketStore {
             default
         }
 
+        ensureMegastonesRegistered(config)
+
         if (config.resetIntervalDays <= 0) {
             config.resetIntervalDays = 2
         } else {
@@ -165,7 +167,72 @@ object MarketStore {
         item("minecraft:cooked_beef", 20.0, 0.20, 2.0, 256.0, "Filete Cocinado")
         item("minecraft:golden_carrot", 20.0, 0.20, 2.0, 256.0, "Zanahoria Dorada")
 
+        ensureMegastonesRegistered(cfg)
+
         return cfg
+    }
+
+    fun isMegastoneItemId(itemId: String): Boolean {
+        val normalized = itemId.trim().lowercase()
+        if (normalized == "mega_showdown:mega_stone") return true
+        val colonIdx = normalized.indexOf(':')
+        if (colonIdx <= 0) return false
+        val ns = normalized.substring(0, colonIdx)
+        val path = normalized.substring(colonIdx + 1)
+        if (ns != "mega_showdown" && ns != "zamega") return false
+        if (path == "deoxys_meteorite" || path == "tera_pouch_white" || path == "keystone" || path == "mega_stone_crystal" || path == "ange") {
+            return false
+        }
+        return path.endsWith("ite") ||
+            path.endsWith("ite_x") ||
+            path.endsWith("ite_y") ||
+            path.endsWith("ite_z")
+    }
+
+    fun formatMegastoneDisplayName(itemId: String): String {
+        val path = itemId.substringAfter(':').lowercase()
+        if (path == "mega_stone") return "Megapiedra Vacía"
+        val suffix = when {
+            path.endsWith("_x") -> " X"
+            path.endsWith("_y") -> " Y"
+            path.endsWith("_z") -> " Z"
+            else -> ""
+        }
+        val base = path
+            .removeSuffix("_x")
+            .removeSuffix("_y")
+            .removeSuffix("_z")
+            .split('_')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part ->
+                part.replaceFirstChar { ch -> ch.uppercaseChar() }
+            }
+        val spanishBase = if (base.endsWith("ite")) {
+            base.dropLast(3) + "ita"
+        } else {
+            base
+        }
+        return "$spanishBase$suffix".trim()
+    }
+
+    fun ensureMegastonesRegistered(cfg: MarketConfig) {
+        val registryKeys = runCatching {
+            net.minecraft.core.registries.BuiltInRegistries.ITEM.keySet().map { it.toString() }
+        }.getOrDefault(emptyList())
+
+        for (id in registryKeys) {
+            if (isMegastoneItemId(id) && !cfg.items.containsKey(id)) {
+                val isEmptyStone = id == "mega_showdown:mega_stone"
+                val basePrice = if (isEmptyStone) 4000.0 else 12000.0
+                cfg.items[id] = ItemMarketConfig(
+                    basePrice = basePrice,
+                    minPrice = basePrice * 0.35,
+                    maxPrice = basePrice * 2.0,
+                    saturationVolume = if (isEmptyStone) 24.0 else 16.0,
+                    displayName = formatMegastoneDisplayName(id)
+                )
+            }
+        }
     }
 }
 

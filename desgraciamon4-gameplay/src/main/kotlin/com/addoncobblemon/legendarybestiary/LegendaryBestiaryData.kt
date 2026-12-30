@@ -51,6 +51,41 @@ class LegendaryBestiaryData private constructor() : SavedData() {
         setDirty()
     }
 
+    fun removeReleasedPokemon(server: MinecraftServer, releasingPlayer: ServerPlayer, pokemon: Pokemon): Boolean {
+        val keys = keysForPokemon(pokemon)
+        if (keys.isEmpty()) return false
+
+        var changed = reconcileAllPlayers(server)
+        val playerName = releasingPlayer.name.string
+
+        val party = runCatching { Cobblemon.storage.getParty(releasingPlayer) }.getOrNull()
+        val pc = runCatching { Cobblemon.storage.getPC(releasingPlayer) }.getOrNull()
+        val playerStillHasKey = mutableSetOf<String>()
+        val collectKeys: (Pokemon) -> Unit = { p ->
+            if (!p.isUltraBeast() && !isUltraBeast(p.species) && (p.isLegendary() || p.isMythical())) {
+                playerStillHasKey.addAll(keysForPokemon(p))
+            }
+        }
+        party?.forEach(collectKeys)
+        pc?.forEach(collectKeys)
+
+        for (key in keys) {
+            if (key in playerStillHasKey) continue
+            val existing = captures[key] ?: continue
+            val ownerMatches = existing.currentOwner.equals(playerName, ignoreCase = true) ||
+                (existing.currentOwner.isBlank() && existing.originalOwner.equals(playerName, ignoreCase = true))
+            if (ownerMatches) {
+                captures.remove(key)
+                changed = true
+            }
+        }
+
+        if (changed) {
+            setDirty()
+        }
+        return changed
+    }
+
     fun reconcileAllPlayers(server: MinecraftServer): Boolean {
         val uuids = linkedSetOf<UUID>()
         server.playerList.players.forEach { uuids.add(it.uuid) }
@@ -229,6 +264,15 @@ class LegendaryBestiaryData private constructor() : SavedData() {
             val path = species.resourceIdentifier.path.lowercase()
             val name = species.name.lowercase()
             return ULTRA_BEAST_NAMES.contains(path) || ULTRA_BEAST_NAMES.contains(name)
+        }
+
+        fun keysForPokemon(pokemon: Pokemon): List<String> {
+            val baseSpeciesId = pokemon.species.resourceIdentifier.toString()
+            val formName = pokemon.form.name.lowercase().trim()
+            if (!isNotableForm(formName)) return listOf(baseSpeciesId)
+            val key = "$baseSpeciesId#$formName"
+            val canonicalKey = "$baseSpeciesId#${normalizeFormKey(formName)}"
+            return if (key == canonicalKey) listOf(key) else listOf(key, canonicalKey)
         }
 
         fun normalizeFormKey(fName: String): String {

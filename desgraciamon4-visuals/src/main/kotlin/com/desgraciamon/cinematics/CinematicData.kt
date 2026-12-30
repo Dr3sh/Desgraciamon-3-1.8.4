@@ -48,6 +48,7 @@ data class Keyframe(
     var lookAtY: Double? = null,
     var lookAtZ: Double? = null,
     var lookAtEntity: String? = null,
+    var commandTrigger: String? = null,
 ) {
     fun position(): Vec3 = Vec3(x, y, z)
     fun hasLookAtPoint(): Boolean = lookAtX != null && lookAtY != null && lookAtZ != null

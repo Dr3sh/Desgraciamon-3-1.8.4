@@ -33,12 +33,7 @@ class LegendaryBestiaryMod : ModInitializer {
         }
         ServerPlayNetworking.registerGlobalReceiver(LegendaryBestiaryRequest.TYPE) { _, context ->
             context.server().execute {
-                val server = context.server()
-                if (LegendaryBestiaryData.get(server).reconcileAllPlayers(server)) {
-                    server.playerList.players.forEach(::sendEntries)
-                } else {
-                    sendEntries(context.player())
-                }
+                sendEntries(context.player())
             }
         }
         CobblemonEvents.POKEMON_CAPTURED.subscribe(::onPokemonCaptured)
@@ -80,7 +75,7 @@ class LegendaryBestiaryMod : ModInitializer {
     private fun onPokemonReleased(event: ReleasePokemonEvent.Post) {
         if (!isTrackedBestiaryPokemon(event.pokemon)) return
         val server = event.player.server
-        LegendaryBestiaryData.get(server).reconcileAllPlayers(server)
+        LegendaryBestiaryData.get(server).removeReleasedPokemon(server, event.player, event.pokemon)
         server.playerList.players.forEach(::sendEntries)
     }
 

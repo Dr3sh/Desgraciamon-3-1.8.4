@@ -11,6 +11,7 @@ import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.MutableComponent
 import net.minecraft.network.chat.Style
 import net.minecraft.network.chat.contents.PlainTextContents
+import net.minecraft.network.chat.contents.TranslatableContents
 import net.minecraft.resources.ResourceLocation
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -293,10 +294,28 @@ object ServerAssetsClientState {
             component.style
         }
         val contents = component.contents
-        val result: MutableComponent = if (contents is PlainTextContents.LiteralContents) {
-            replaceTokensInText(contents.text(), updatedStyle)
-        } else {
-            component.plainCopy().withStyle(updatedStyle)
+        val result: MutableComponent = when (contents) {
+            is PlainTextContents.LiteralContents -> replaceTokensInText(contents.text(), updatedStyle)
+            is TranslatableContents -> {
+                val origArgs = contents.args
+                if (origArgs.isEmpty()) {
+                    component.plainCopy().withStyle(updatedStyle)
+                } else {
+                    val newArgs = Array<Any>(origArgs.size) { i ->
+                        when (val arg = origArgs[i]) {
+                            is Component -> transformComponent(arg)
+                            is String -> if (arg.contains(':') && EMOJI_TOKEN_REGEX.containsMatchIn(arg)) {
+                                replaceTokensInText(arg, Style.EMPTY)
+                            } else {
+                                arg
+                            }
+                            else -> arg
+                        }
+                    }
+                    Component.translatableWithFallback(contents.key, contents.fallback, *newArgs).withStyle(updatedStyle)
+                }
+            }
+            else -> component.plainCopy().withStyle(updatedStyle)
         }
         for (sibling in component.siblings) {
             result.append(transformComponent(sibling))

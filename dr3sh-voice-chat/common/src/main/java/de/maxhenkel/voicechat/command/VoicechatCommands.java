@@ -34,15 +34,15 @@ import java.util.stream.Collectors;
 
 public class VoicechatCommands {
 
-    public static final String VOICECHAT_COMMAND = "voicechat";
+    public static final String VOICECHAT_COMMAND = "voz";
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         LiteralArgumentBuilder<CommandSourceStack> literalBuilder = Commands.literal(VOICECHAT_COMMAND);
 
         literalBuilder.executes(commandSource -> help(dispatcher, commandSource));
-        literalBuilder.then(Commands.literal("help").executes(commandSource -> help(dispatcher, commandSource)));
+        literalBuilder.then(Commands.literal("ayuda").executes(commandSource -> help(dispatcher, commandSource)));
 
-        literalBuilder.then(Commands.literal("test").requires((commandSource) -> checkPermission(commandSource, PermissionManager.INSTANCE.ADMIN_PERMISSION)).then(Commands.argument("target", EntityArgument.player()).executes((commandSource) -> {
+        literalBuilder.then(Commands.literal("probar").requires((commandSource) -> checkPermission(commandSource, PermissionManager.INSTANCE.ADMIN_PERMISSION)).then(Commands.argument("target", EntityArgument.player()).executes((commandSource) -> {
             if (checkNoVoicechat(commandSource)) {
                 return 0;
             }
@@ -96,7 +96,7 @@ public class VoicechatCommands {
             return 1;
         })));
 
-        literalBuilder.then(Commands.literal("invite").then(Commands.argument("target", EntityArgument.player()).executes((commandSource) -> {
+        literalBuilder.then(Commands.literal("invitar").then(Commands.argument("target", EntityArgument.player()).executes((commandSource) -> {
             if (checkNoVoicechat(commandSource)) {
                 return 0;
             }
@@ -128,14 +128,14 @@ public class VoicechatCommands {
             }
 
             String passwordSuffix = group.getPassword() == null ? "" : String.format(" %s", StringArgumentType.escapeIfRequired(group.getPassword()));
-            player.sendSystemMessage(Component.translatable("message.voicechat.invite", source.getDisplayName(), Component.literal(group.getName()).withStyle(ChatFormatting.GRAY), ComponentUtils.wrapInSquareBrackets(Component.translatable("message.voicechat.accept_invite").withStyle(style -> style.withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/voicechat join " + group.getId().toString() + passwordSuffix)).withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.translatable("message.voicechat.accept_invite.hover"))))).withStyle(ChatFormatting.GREEN)));
+            player.sendSystemMessage(Component.translatable("message.voicechat.invite", source.getDisplayName(), Component.literal(group.getName()).withStyle(ChatFormatting.GRAY), ComponentUtils.wrapInSquareBrackets(Component.translatable("message.voicechat.accept_invite").withStyle(style -> style.withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/voz unirse " + group.getId().toString() + passwordSuffix)).withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.translatable("message.voicechat.accept_invite.hover"))))).withStyle(ChatFormatting.GREEN)));
 
             commandSource.getSource().sendSuccess(() -> Component.translatable("message.voicechat.invite_successful", player.getDisplayName()), false);
 
             return 1;
         })));
 
-        literalBuilder.then(Commands.literal("join").then(Commands.argument("group_id", UuidArgument.uuid()).executes((commandSource) -> {
+        literalBuilder.then(Commands.literal("unirse").then(Commands.argument("group_id", UuidArgument.uuid()).executes((commandSource) -> {
             if (checkNoVoicechat(commandSource)) {
                 return 0;
             }
@@ -143,7 +143,7 @@ public class VoicechatCommands {
             return joinGroupById(commandSource.getSource(), groupID, null);
         })));
 
-        literalBuilder.then(Commands.literal("join").then(Commands.argument("group_id", UuidArgument.uuid()).then(Commands.argument("password", StringArgumentType.string()).executes((commandSource) -> {
+        literalBuilder.then(Commands.literal("unirse").then(Commands.argument("group_id", UuidArgument.uuid()).then(Commands.argument("password", StringArgumentType.string()).executes((commandSource) -> {
             if (checkNoVoicechat(commandSource)) {
                 return 0;
             }
@@ -152,7 +152,7 @@ public class VoicechatCommands {
             return joinGroupById(commandSource.getSource(), groupID, password.isEmpty() ? null : password);
         }))));
 
-        literalBuilder.then(Commands.literal("join").then(Commands.argument("group_name", StringArgumentType.string()).suggests(GroupNameSuggestionProvider.INSTANCE).executes((commandSource) -> {
+        literalBuilder.then(Commands.literal("unirse").then(Commands.argument("group_name", StringArgumentType.string()).suggests(GroupNameSuggestionProvider.INSTANCE).executes((commandSource) -> {
             if (checkNoVoicechat(commandSource)) {
                 return 0;
             }
@@ -160,7 +160,7 @@ public class VoicechatCommands {
             return joinGroupByName(commandSource.getSource(), groupName, null);
         })));
 
-        literalBuilder.then(Commands.literal("join").then(Commands.argument("group_name", StringArgumentType.string()).suggests(GroupNameSuggestionProvider.INSTANCE).then(Commands.argument("password", StringArgumentType.string()).executes((commandSource) -> {
+        literalBuilder.then(Commands.literal("unirse").then(Commands.argument("group_name", StringArgumentType.string()).suggests(GroupNameSuggestionProvider.INSTANCE).then(Commands.argument("password", StringArgumentType.string()).executes((commandSource) -> {
             if (checkNoVoicechat(commandSource)) {
                 return 0;
             }
@@ -169,7 +169,7 @@ public class VoicechatCommands {
             return joinGroupByName(commandSource.getSource(), groupName, password.isEmpty() ? null : password);
         }))));
 
-        literalBuilder.then(Commands.literal("leave").executes((commandSource) -> {
+        literalBuilder.then(Commands.literal("salir").executes((commandSource) -> {
             if (checkNoVoicechat(commandSource)) {
                 return 0;
             }
@@ -196,7 +196,7 @@ public class VoicechatCommands {
             return 1;
         }));
 
-        literalBuilder.then(Commands.literal("reconnect").executes(commandSource -> {
+        literalBuilder.then(Commands.literal("reconectar").executes(commandSource -> {
             ServerPlayer player = commandSource.getSource().getPlayerOrException();
             Server server = Voicechat.SERVER.getServer();
             if (server != null) {
@@ -207,7 +207,7 @@ public class VoicechatCommands {
             return 1;
         }));
 
-        literalBuilder.then(Commands.literal("disconnect").executes(commandSource -> {
+        literalBuilder.then(Commands.literal("desconectar").executes(commandSource -> {
             ServerPlayer player = commandSource.getSource().getPlayerOrException();
             Server server = Voicechat.SERVER.getServer();
             if (server != null) {
@@ -235,70 +235,12 @@ public class VoicechatCommands {
 
         // Administrative mute / unmute commands (supports players, selectors like @a[tag=...], and persistent scoreboard tags)
         literalBuilder.then(Commands.literal("silenciar").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::mutePlayers)));
-        literalBuilder.then(Commands.literal("mute").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::mutePlayers)));
         literalBuilder.then(Commands.literal("desmutear").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::unmutePlayers)));
-        literalBuilder.then(Commands.literal("unmute").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::unmutePlayers)));
         literalBuilder.then(Commands.literal("silenciartag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::muteTag)));
-        literalBuilder.then(Commands.literal("mutetag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::muteTag)));
         literalBuilder.then(Commands.literal("desmuteartag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::unmuteTag)));
-        literalBuilder.then(Commands.literal("unmutetag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::unmuteTag)));
         literalBuilder.then(Commands.literal("silenciados").requires(s -> s.hasPermission(2)).executes(VoicechatCommands::listMuted));
 
         dispatcher.register(literalBuilder);
-
-        // Command /voicechatglobal (admin)
-        dispatcher.register(Commands.literal("voicechatglobal").requires(s -> s.hasPermission(2)).executes(commandSource -> {
-            ServerPlayer player = commandSource.getSource().getPlayerOrException();
-            Server server = Voicechat.SERVER.getServer();
-            if (server == null) {
-                commandSource.getSource().sendFailure(Component.literal("§c[Dr3sh Studios Voice Chat] Servidor de voz no disponible."));
-                return 0;
-            }
-            boolean active = server.toggleGlobalVoice(player.getUUID());
-            if (active) {
-                commandSource.getSource().sendSuccess(() -> Component.literal("§a[Dr3sh Studios Voice Chat] Modo Voz Global ACTIVADO. Ahora todos los jugadores del servidor escucharán tu voz."), false);
-            } else {
-                commandSource.getSource().sendSuccess(() -> Component.literal("§c[Dr3sh Studios Voice Chat] Modo Voz Global DESACTIVADO."), false);
-            }
-            return 1;
-        }));
-
-        dispatcher.register(Commands.literal("vozglobal").requires(s -> s.hasPermission(2)).redirect(dispatcher.getRoot().getChild("voicechatglobal")));
-
-        // Spanish aliases: /voz reconectar, /voz desconectar, /voz silenciar, /voz desmutear
-        LiteralArgumentBuilder<CommandSourceStack> vozBuilder = Commands.literal("voz")
-            .then(Commands.literal("reconectar").executes(commandSource -> {
-                ServerPlayer player = commandSource.getSource().getPlayerOrException();
-                Server server = Voicechat.SERVER.getServer();
-                if (server != null) {
-                    server.disconnectClient(player.getUUID());
-                    Voicechat.SERVER.initializePlayerConnection(player);
-                    commandSource.getSource().sendSuccess(() -> Component.literal("§a[Dr3sh Studios Voice Chat] Reconexión iniciada."), false);
-                }
-                return 1;
-            }))
-            .then(Commands.literal("desconectar").executes(commandSource -> {
-                ServerPlayer player = commandSource.getSource().getPlayerOrException();
-                Server server = Voicechat.SERVER.getServer();
-                if (server != null) {
-                    server.disconnectClient(player.getUUID());
-                    commandSource.getSource().sendSuccess(() -> Component.literal("§e[Dr3sh Studios Voice Chat] Desconectado del chat de voz."), false);
-                }
-                return 1;
-            }))
-            .then(Commands.literal("global").requires(s -> s.hasPermission(2)).redirect(dispatcher.getRoot().getChild("voicechatglobal")))
-            .then(Commands.literal("silenciar").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::mutePlayers)))
-            .then(Commands.literal("mute").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::mutePlayers)))
-            .then(Commands.literal("desmutear").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::unmutePlayers)))
-            .then(Commands.literal("unmute").requires(s -> s.hasPermission(2)).then(Commands.argument("targets", EntityArgument.players()).executes(VoicechatCommands::unmutePlayers)))
-            .then(Commands.literal("silenciartag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::muteTag)))
-            .then(Commands.literal("mutetag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::muteTag)))
-            .then(Commands.literal("desmuteartag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::unmuteTag)))
-            .then(Commands.literal("unmutetag").requires(s -> s.hasPermission(2)).then(Commands.argument("tag", StringArgumentType.word()).executes(VoicechatCommands::unmuteTag)))
-            .then(Commands.literal("silenciados").requires(s -> s.hasPermission(2)).executes(VoicechatCommands::listMuted));
-
-        dispatcher.register(vozBuilder);
-        dispatcher.register(Commands.literal("dr3shvoice").redirect(dispatcher.getRoot().getChild(VOICECHAT_COMMAND)));
     }
 
     private static Server joinGroup(CommandSourceStack source) throws CommandSyntaxException {

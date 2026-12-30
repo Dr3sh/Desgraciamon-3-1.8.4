@@ -2,13 +2,7 @@ package com.desgraciamon.showdownarena
 
 import com.cobblemon.mod.common.client.gui.interact.battleRequest.BattleConfigureGUI
 import com.desgraciamon.showdownarena.mixin.BattleConfigureGUIAccessor
-import com.mojang.brigadier.arguments.IntegerArgumentType
-import com.mojang.brigadier.arguments.StringArgumentType
-import com.mojang.brigadier.suggestion.SuggestionProvider
 import net.fabricmc.api.ClientModInitializer
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback
-import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents
 import net.fabricmc.fabric.api.client.rendering.v1.CoreShaderRegistrationCallback
@@ -100,54 +94,6 @@ class ShowdownArenaClient : ClientModInitializer {
                     button.onPress()
                 }
             }
-        }
-
-        val formatSuggestions = SuggestionProvider<FabricClientCommandSource> { _, builder ->
-            ArenaFormatCatalog.formats.forEach { format ->
-                if (format.id.startsWith(builder.remaining.lowercase())) {
-                    builder.suggest(format.id)
-                }
-            }
-            builder.buildFuture()
-        }
-
-        // 5. Registro de comandos cliente para abrir la GUI directamente (sin requerir permisos ni otro jugador)
-        ClientCommandRegistrationCallback.EVENT.register { dispatcher, _ ->
-            val registerGuiCommand = { name: String ->
-                dispatcher.register(
-                    ClientCommandManager.literal(name)
-                        .executes {
-                            // Abrir en MODO TESTEO / SOLO (sin otro jugador)
-                            Minecraft.getInstance().execute {
-                                Minecraft.getInstance().setScreen(ShowdownBattleScreen(null, null))
-                            }
-                            1
-                        }
-                        .then(ClientCommandManager.argument("target", StringArgumentType.word())
-                            .suggests { _, builder ->
-                                Minecraft.getInstance().connection?.onlinePlayers?.forEach { p ->
-                                    val n = p.profile.name
-                                    if (n.startsWith(builder.remaining, ignoreCase = true)) {
-                                        builder.suggest(n)
-                                    }
-                                }
-                                builder.buildFuture()
-                            }
-                            .executes { context ->
-                                val targetName = StringArgumentType.getString(context, "target")
-                                Minecraft.getInstance().execute {
-                                    Minecraft.getInstance().setScreen(ShowdownBattleScreen(null, targetName))
-                                }
-                                1
-                            }
-                        )
-                )
-            }
-
-            registerGuiCommand("showdown")
-            registerGuiCommand("combategui")
-            registerGuiCommand("debugshowdown")
-            registerGuiCommand("showdowntest")
         }
     }
 }

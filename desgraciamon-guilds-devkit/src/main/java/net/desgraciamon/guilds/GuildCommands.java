@@ -170,13 +170,6 @@ final class GuildCommands {
             )
             .then(adminNode)
       );
-      dispatcher.register(
-         Commands.literal("gc")
-            .then(
-               Commands.argument("mensaje", StringArgumentType.greedyString())
-                  .executes(context -> chat(context.getSource(), StringArgumentType.getString(context, "mensaje")))
-            )
-      );
    }
 
    static void setPcManagerSupplier(Supplier<GuildPCManager> supplier) {
@@ -702,6 +695,13 @@ final class GuildCommands {
                   return fail(source, "La transferencia fallo y se intento restaurar ambos saldos.");
                }
 
+               GuildNetwork.broadcastGuildNotification(
+                  source.getServer(),
+                  guild,
+                  player.getGameProfile().getName()
+                     + (deposit ? " depositó " + amount + " $ en el banco del gremio." : " retiró " + amount + " $ del banco del gremio.")
+               );
+               GuildNetwork.syncAll(source.getServer());
                success(source, (deposit ? "Depositaste " : "Retiraste ") + amount + " $.");
                return 1;
             }
@@ -753,6 +753,7 @@ final class GuildCommands {
             activity(guild, "WAYPOINT_SHARED", player, waypoint.name);
             getStorage().save();
             GuildNetwork.syncAll(source.getServer());
+            GuildNetwork.broadcastGuildNotification(source.getServer(), guild, player.getGameProfile().getName() + " agregó el waypoint " + waypoint.name + " al gremio.");
             success(source, "Waypoint compartido con el gremio.");
             return 1;
          }
@@ -770,14 +771,16 @@ final class GuildCommands {
             return fail(source, "Waypoint no encontrado.");
          } else {
             boolean administrator = hasRole(guild, player, "LEADER", "OFFICER");
-            if (waypoint.shared && !administrator) {
-               return fail(source, "Solo un lider u oficial puede eliminar waypoints compartidos.");
-            } else if (!waypoint.shared && !waypoint.ownerUuid.equals(key(player))) {
-               return fail(source, "Solo puedes eliminar tus propios waypoints personales.");
+            boolean isOwner = waypoint.ownerUuid != null && waypoint.ownerUuid.equals(key(player));
+            boolean isSender = waypoint.sharedBy != null && !waypoint.sharedBy.isBlank()
+               && waypoint.sharedBy.equalsIgnoreCase(player.getGameProfile().getName());
+            if (!administrator && !isOwner && !isSender) {
+               return fail(source, "Solo lideres, oficiales o quien envió este waypoint pueden eliminarlo.");
             } else {
                guild.waypoints.remove(waypoint);
                activity(guild, "WAYPOINT_DELETED", player, waypoint.name);
                getStorage().save();
+               GuildNetwork.syncAll(source.getServer());
                success(source, "Waypoint eliminado.");
                return 1;
             }

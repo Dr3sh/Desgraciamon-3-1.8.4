@@ -37,6 +37,8 @@ import java.io.ByteArrayInputStream
 import java.text.NumberFormat
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.exp
 import kotlin.math.sin
@@ -49,13 +51,13 @@ internal object BulletinClientSyncTracker {
     var snapshotReceivedAtMs: Long = System.currentTimeMillis()
 }
 
-private data class ActiveHudNotice(
+data class ActiveHudNotice(
     val announcement: Announcement,
     val startedAtMillis: Long,
     val durationMillis: Long
 )
 
-private object HudNoticeQueue {
+object HudNoticeQueue {
     private val queue = ArrayDeque<Announcement>()
     var current: ActiveHudNotice? = null
         private set
@@ -68,6 +70,23 @@ private object HudNoticeQueue {
         } else {
             queue.addLast(announcement)
         }
+    }
+
+    fun enqueueOrReplace(announcement: Announcement, replacePrefix: String? = null) {
+        if (!replacePrefix.isNullOrBlank()) {
+            val iter = queue.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().id.startsWith(replacePrefix)) {
+                    iter.remove()
+                }
+            }
+            if (current?.announcement?.id?.startsWith(replacePrefix) == true) {
+                val durationMs = ((if (announcement.hudDurationSeconds <= 0) 15 else announcement.hudDurationSeconds).coerceIn(3, 300)) * 1000L
+                current = ActiveHudNotice(announcement, System.currentTimeMillis(), durationMs)
+                return
+            }
+        }
+        enqueue(announcement)
     }
 
     fun dismissCurrent() {
@@ -93,24 +112,38 @@ private object HudNoticeQueue {
 }
 
 internal object ClientRichTextHelper {
+    private val emojiProcessMethod: java.lang.reflect.Method? by lazy {
+        if (!FabricLoader.getInstance().isModLoaded("chat_emojis")) null
+        else runCatching {
+            Class.forName("com.dr3sh.chatemojis.EmojiManager").getMethod("process", Component::class.java)
+        }.getOrNull()
+    }
+
+    private data class FormatCacheKey(val text: String, val hex: String, val bold: Boolean, val snapshotMs: Long)
+    private val formatCache = ConcurrentHashMap<FormatCacheKey, Component>()
+
     fun processChatEmojis(component: Component): Component {
         val withServer = com.desgraciamon.serverassets.ServerAssetsClientState.processEmojis(component)
-        if (!FabricLoader.getInstance().isModLoaded("chat_emojis")) return withServer
+        val method = emojiProcessMethod ?: return withServer
         return runCatching {
-            val clazz = Class.forName("com.dr3sh.chatemojis.EmojiManager")
-            val method = clazz.getMethod("process", Component::class.java)
             (method.invoke(null, withServer) as? Component) ?: withServer
         }.getOrDefault(withServer)
     }
 
     fun format(text: String, defaultHex: String = "#FFFFFF", boldDefault: Boolean = false): Component {
         val cleanHex = normalizeRichHex(defaultHex, "#FFFFFF")
+        val snapMs = BulletinClientSyncTracker.snapshotReceivedAtMs
+        val key = FormatCacheKey(text, cleanHex, boldDefault, snapMs)
+        formatCache[key]?.let { return it }
+        if (formatCache.size > 512) formatCache.clear()
         val wrapped = if (boldDefault) {
             "<color=$cleanHex><bold>$text</bold></color>"
         } else {
             "<color=$cleanHex>$text</color>"
         }
-        return processChatEmojis(RichText.parse(wrapped, emptyMap()))
+        val built = processChatEmojis(RichText.parse(wrapped, emptyMap()))
+        formatCache[key] = built
+        return built
     }
 
     private fun normalizeRichHex(raw: String, fallback: String): String {
@@ -174,7 +207,7 @@ class AnnouncementsClient : ClientModInitializer {
             "reward.pokemon" to "Pokémon: {species}",
             "reward.money" to "CobbleDollars: ${'$'}{amount}",
             "chat.announcement.header" to "<color=#FF5555>[Anuncio]</color> {title}",
-            "hud.dismiss_hint" to "<color=#8B949E>[Presiona {key}] para ocultar aviso</color>"
+            "hud.dismiss_hint" to "<color=#8B949E>Presiona '{key}' para ocultar aviso</color>"
         ))
 
         ScreenEvents.AFTER_INIT.register { _, screen, _, _ ->
@@ -420,58 +453,238 @@ class AnnouncementsClient : ClientModInitializer {
         val elapsed = (now - active.startedAtMillis).coerceAtLeast(0L)
         if (elapsed >= active.durationMillis) return
 
+        val fadeInMs = 220f
+        val fadeOutMs = 280f
+        val remainingMs = (active.durationMillis - elapsed).toFloat().coerceAtLeast(0f)
+        val fadeAlpha = when {
+            elapsed < fadeInMs -> (elapsed.toFloat() / fadeInMs).coerceIn(0f, 1f)
+            remainingMs < fadeOutMs -> (remainingMs / fadeOutMs).coerceIn(0f, 1f)
+            else -> 1.0f
+        }
+        if (fadeAlpha <= 0.02f) return
+
         val remainingFraction = (1.0F - (elapsed.toFloat() / active.durationMillis.toFloat())).coerceIn(0.0F, 1.0F)
         val font = client.font
         val ann = active.announcement
-        val boxX = 8
-        val boxY = 8
-        val maxBoxWidth = minOf(255, client.window.guiScaledWidth - 20)
-        val innerWidth = maxBoxWidth - 16
+        val screenW = client.window.guiScaledWidth.coerceAtLeast(160)
+        val screenH = client.window.guiScaledHeight.coerceAtLeast(120)
+
+        val boxX = (screenW * 0.015f).toInt().coerceIn(6, 12)
+        val boxY = (screenH * 0.02f).toInt().coerceIn(6, 12)
+        val maxBoxWidth = (screenW * 0.30f).toInt().coerceIn(130, 220).coerceAtMost((screenW - boxX * 2).coerceAtLeast(100))
+        // Tope de altura para no tapar la party de Cobblemon en el borde izquierdo
+        val maxBoxHeight = (screenH * 0.24f).toInt().coerceIn(50, 86)
+        val textScale = when {
+            screenW < 360 || screenH < 210 -> 0.78f
+            screenW < 460 || screenH < 260 -> 0.85f
+            else -> 0.90f
+        }
+
+        val padX = 8
+        val availInnerPx = (maxBoxWidth - padX * 2).coerceAtLeast(60)
+        val titleWrapW = ((availInnerPx - 12) / textScale).toInt().coerceAtLeast(40)
+        val bodyWrapW = (availInnerPx / textScale).toInt().coerceAtLeast(50)
 
         val accentColor = parseThemeColor(ann.color, 0xFF38BDF8.toInt())
+        val bodyColorHex = ann.bodyColor.ifBlank { "#E6EDF3" }
+        val bodyColorInt = parseThemeColor(bodyColorHex, 0xFFE6EDF3.toInt())
 
         val titleComp = ClientRichTextHelper.format(ann.title, ann.color.ifBlank { "#38BDF8" }, boldDefault = true)
-        val titleLines = font.split(titleComp, innerWidth - 12)
+        val titleLines = font.split(titleComp, titleWrapW).take(2)
 
-        val bodyComp = ClientRichTextHelper.format(ann.body, ann.bodyColor.ifBlank { "#E6EDF3" }, boldDefault = false)
-        val bodyLines = if (ann.body.isNotBlank()) font.split(bodyComp, innerWidth).take(8) else emptyList()
-
-        val boxHeight = 14 + (titleLines.size * (font.lineHeight + 1)) +
-            (if (bodyLines.isNotEmpty()) font.lineHeight + bodyLines.size * (font.lineHeight + 1) else 0) + 6
-
-        graphics.fill(boxX - 1, boxY - 1, boxX + maxBoxWidth + 1, boxY + boxHeight + 1, 0xFF2D333B.toInt())
-        graphics.fill(boxX, boxY, boxX + maxBoxWidth, boxY + boxHeight, 0xE60E1117.toInt())
-        graphics.fill(boxX, boxY, boxX + 2, boxY + boxHeight, accentColor)
-
-        var cursorY = boxY + 7
-        graphics.fill(boxX + 7, cursorY + 1, boxX + 13, cursorY + 7, accentColor)
-        graphics.fill(boxX + 8, cursorY + 2, boxX + 12, cursorY + 6, 0xFF161B22.toInt())
-
-        titleLines.forEachIndexed { idx, line ->
-            val indent = if (idx == 0) 17 else 7
-            graphics.drawString(font, line, boxX + indent, cursorY, accentColor, true)
-            cursorY += font.lineHeight + 1
+        val rawPages = if (ann.body.isNotBlank()) {
+            ann.body.split("\n[[PAGE]]\n")
+                .map { it.trim('\r', '\n') }
+                .filter { it.isNotBlank() }
+                .ifEmpty { listOf("") }
+        } else {
+            listOf("")
         }
 
-        if (bodyLines.isNotEmpty()) {
-            cursorY += font.lineHeight
-            for (line in bodyLines) {
-                graphics.drawString(font, line, boxX + 7, cursorY, 0xFFE6EDF3.toInt(), true)
-                cursorY += font.lineHeight + 1
+        val parsedPages = rawPages.map { pageText ->
+            val lines = mutableListOf<net.minecraft.util.FormattedCharSequence>()
+            if (pageText.isNotBlank()) {
+                val paragraphs = pageText.split("\n")
+                for (para in paragraphs) {
+                    if (para.isBlank()) {
+                        lines.add(net.minecraft.util.FormattedCharSequence.EMPTY)
+                    } else {
+                        val paraComp = ClientRichTextHelper.format(para, bodyColorHex, boldDefault = false)
+                        lines.addAll(font.split(paraComp, bodyWrapW))
+                    }
+                }
+                while (lines.isNotEmpty() && lines.last() === net.minecraft.util.FormattedCharSequence.EMPTY) {
+                    lines.removeLast()
+                }
+            }
+            lines
+        }
+
+        val pageCount = parsedPages.size.coerceAtLeast(1)
+        val pageDurationMs = if (pageCount > 1) {
+            (active.durationMillis / pageCount).coerceAtLeast(1L)
+        } else {
+            active.durationMillis
+        }
+        val pageIndex = if (pageCount > 1) {
+            (elapsed / pageDurationMs).toInt().coerceIn(0, pageCount - 1)
+        } else {
+            0
+        }
+        val pageElapsed = (elapsed - pageIndex * pageDurationMs).coerceAtLeast(0L)
+        val pageRemaining = if (pageIndex == pageCount - 1) {
+            (active.durationMillis - elapsed).coerceAtLeast(0L)
+        } else {
+            (pageDurationMs - pageElapsed).coerceAtLeast(0L)
+        }
+        val pageFadeMs = 260f
+        val pageAlpha = if (pageCount > 1) {
+            when {
+                pageIndex > 0 && pageElapsed < pageFadeMs -> (pageElapsed.toFloat() / pageFadeMs).coerceIn(0f, 1f)
+                pageIndex < pageCount - 1 && pageRemaining < pageFadeMs -> (pageRemaining.toFloat() / pageFadeMs).coerceIn(0f, 1f)
+                else -> 1.0f
+            }
+        } else {
+            1.0f
+        }
+        val bodyLines = parsedPages[pageIndex]
+
+        val lineStepPx = kotlin.math.ceil((font.lineHeight + 1) * textScale).toInt().coerceAtLeast(7)
+        val spacerPx = (lineStepPx / 2).coerceAtLeast(3)
+        val titleBlockPx = titleLines.size * lineStepPx
+        val anyBodyNonEmpty = parsedPages.any { it.isNotEmpty() }
+        val bodyGapPx = if (anyBodyNonEmpty) 3 else 0
+        val currentBodyPx = bodyLines.sumOf { line ->
+            if (line === net.minecraft.util.FormattedCharSequence.EMPTY) spacerPx else lineStepPx
+        }
+        val maxBodyPx = parsedPages.maxOfOrNull { pLines ->
+            pLines.sumOf { line ->
+                if (line === net.minecraft.util.FormattedCharSequence.EMPTY) spacerPx else lineStepPx
+            }
+        } ?: 0
+
+        val widestTitlePx = titleLines.mapIndexed { idx, line ->
+            val indent = if (idx == 0) 17 else padX
+            indent + kotlin.math.ceil(font.width(line) * textScale).toInt() + padX
+        }.maxOrNull() ?: 130
+        val widestBodyPx = parsedPages.maxOfOrNull { pLines ->
+            pLines.maxOfOrNull { line ->
+                padX + kotlin.math.ceil(font.width(line) * textScale).toInt() + padX
+            } ?: 0
+        } ?: 0
+        val minBoxWidth = minOf(130, maxBoxWidth)
+        val boxWidth = maxOf(widestTitlePx, widestBodyPx, minBoxWidth).coerceAtMost(maxBoxWidth)
+
+        val desiredHeight = 10 + titleBlockPx + (if (anyBodyNonEmpty) bodyGapPx + maxBodyPx else 0) + 5
+        val boxHeight = desiredHeight.coerceAtMost(maxBoxHeight)
+
+        val isFading = fadeAlpha < 0.999f
+        if (isFading) {
+            graphics.flush()
+            RenderSystem.enableBlend()
+            RenderSystem.setShaderColor(1f, 1f, 1f, fadeAlpha)
+        }
+        try {
+            // Fondo negro al 40% de opacidad con reborde negro un poco más oscuro
+            graphics.fill(boxX - 1, boxY - 1, boxX + boxWidth + 1, boxY + boxHeight + 1, 0x99000000.toInt())
+            graphics.fill(boxX, boxY, boxX + boxWidth, boxY + boxHeight, 0x66000000)
+            graphics.fill(boxX, boxY, boxX + 2, boxY + boxHeight, accentColor)
+
+            var cursorY = boxY + 5
+            graphics.enableScissor(boxX + 3, boxY + 2, boxX + boxWidth - 3, (boxY + 5 + titleBlockPx + 1).coerceAtMost(boxY + boxHeight - 3))
+            graphics.fill(boxX + 7, cursorY + 1, boxX + 13, cursorY + 7, accentColor)
+            graphics.fill(boxX + 8, cursorY + 2, boxX + 12, cursorY + 6, 0x99000000.toInt())
+
+            titleLines.forEachIndexed { idx, line ->
+                val indent = if (idx == 0) 17 else padX
+                graphics.pose().pushPose()
+                graphics.pose().translate((boxX + indent).toFloat(), cursorY.toFloat(), 0f)
+                graphics.pose().scale(textScale, textScale, 1f)
+                graphics.drawString(font, line, 0, 0, accentColor, true)
+                graphics.pose().popPose()
+                cursorY += lineStepPx
+            }
+            graphics.disableScissor()
+
+            if (bodyLines.isNotEmpty() && pageAlpha > 0.02f) {
+                val bodyViewportTop = boxY + 5 + titleBlockPx + bodyGapPx
+                val bodyViewportBottom = (boxY + boxHeight - 4).coerceAtLeast(bodyViewportTop)
+                val bodyViewportHeight = (bodyViewportBottom - bodyViewportTop).coerceAtLeast(1)
+                val overflowPx = (currentBodyPx - bodyViewportHeight).coerceAtLeast(0)
+
+                val scrollOffsetPx = if (overflowPx > 0) {
+                    val holdTopMs = 1000L
+                    val scrollMs = (overflowPx * 1000L / 18L).coerceAtLeast(800L)
+                    val holdBottomMs = 800L
+                    val cycleMs = holdTopMs + scrollMs + holdBottomMs
+                    val phaseMs = pageElapsed % cycleMs
+                    when {
+                        phaseMs < holdTopMs -> 0f
+                        phaseMs < holdTopMs + scrollMs -> ((phaseMs - holdTopMs).toFloat() / scrollMs.toFloat()) * overflowPx.toFloat()
+                        else -> overflowPx.toFloat()
+                    }
+                } else {
+                    0f
+                }
+
+                val bodyFading = pageAlpha < 0.999f
+                if (bodyFading) {
+                    graphics.flush()
+                    RenderSystem.enableBlend()
+                    RenderSystem.setShaderColor(1f, 1f, 1f, fadeAlpha * pageAlpha)
+                }
+                graphics.enableScissor(boxX + 3, bodyViewportTop, boxX + boxWidth - 3, bodyViewportBottom)
+                try {
+                    var bodyY = bodyViewportTop.toFloat() - scrollOffsetPx
+                    for (line in bodyLines) {
+                        if (line !== net.minecraft.util.FormattedCharSequence.EMPTY) {
+                            if (bodyY + lineStepPx >= bodyViewportTop && bodyY <= bodyViewportBottom) {
+                                graphics.pose().pushPose()
+                                graphics.pose().translate((boxX + padX).toFloat(), bodyY, 0f)
+                                graphics.pose().scale(textScale, textScale, 1f)
+                                graphics.drawString(font, line, 0, 0, bodyColorInt, true)
+                                graphics.pose().popPose()
+                            }
+                            bodyY += lineStepPx
+                        } else {
+                            bodyY += spacerPx
+                        }
+                    }
+                } finally {
+                    graphics.disableScissor()
+                    if (bodyFading) {
+                        graphics.flush()
+                        RenderSystem.setShaderColor(1f, 1f, 1f, if (isFading) fadeAlpha else 1f)
+                    }
+                }
+            }
+
+            val barTop = boxY + boxHeight - 2
+            val barBottom = boxY + boxHeight
+            graphics.fill(boxX, barTop, boxX + boxWidth, barBottom, 0x66000000)
+            val fillWidth = (boxWidth * remainingFraction).toInt().coerceIn(0, boxWidth)
+            if (fillWidth > 0) {
+                graphics.fill(boxX, barTop, boxX + fillWidth, barBottom, accentColor)
+            }
+
+            if (!dismissKey.isUnbound) {
+                val keyName = dismissKey.translatedKeyMessage.string.uppercase()
+                val hintComp = TextCatalog.component("hud.dismiss_hint", "key" to keyName)
+                val hintScale = (textScale * 0.88f).coerceAtLeast(0.72f)
+                graphics.enableScissor(boxX, boxY + boxHeight + 1, boxX + boxWidth + 18, screenH)
+                graphics.pose().pushPose()
+                graphics.pose().translate((boxX + 4).toFloat(), (boxY + boxHeight + 3).toFloat(), 0f)
+                graphics.pose().scale(hintScale, hintScale, 1f)
+                graphics.drawString(font, hintComp, 0, 0, 0xFF8B949E.toInt(), true)
+                graphics.pose().popPose()
+                graphics.disableScissor()
+            }
+        } finally {
+            if (isFading) {
+                graphics.flush()
+                RenderSystem.setShaderColor(1f, 1f, 1f, 1f)
             }
         }
-
-        val barTop = boxY + boxHeight - 2
-        val barBottom = boxY + boxHeight
-        graphics.fill(boxX, barTop, boxX + maxBoxWidth, barBottom, 0xFF161B22.toInt())
-        val fillWidth = (maxBoxWidth * remainingFraction).toInt().coerceIn(0, maxBoxWidth)
-        if (fillWidth > 0) {
-            graphics.fill(boxX, barTop, boxX + fillWidth, barBottom, accentColor)
-        }
-
-        val keyName = dismissKey.translatedKeyMessage.string.uppercase()
-        val hintComp = TextCatalog.component("hud.dismiss_hint", "key" to keyName)
-        graphics.drawString(font, hintComp, boxX + 4, boxY + boxHeight + 5, 0xFF8B949E.toInt(), true)
     }
 }
 
@@ -532,6 +745,7 @@ class AnnouncementsScreen(private var activeSection: Int = SECTION_DAILY) : Scre
     private val previewModelStates = mutableMapOf<String, FloatingState>()
     private val clickRegions = mutableListOf<ClickRegion>()
     private var hoveredTooltipStack: ItemStack? = null
+    private var pendingDailyBonusClaimCycle: String = ""
 
     override fun init() {
         super.init()
@@ -1043,7 +1257,7 @@ class AnnouncementsScreen(private var activeSection: Int = SECTION_DAILY) : Scre
         val progBadgeText = "${bonus.completedCount}/$totalSlots"
         val progBadgeX = cardLeft + 10 + font.width(bonusTitle) + 14
         val progBadgeW = font.width(progBadgeText) + 12
-        val bonusReady = !isPaused && bonus.completedCount >= totalSlots && !bonus.claimed
+        val bonusReady = !isPaused && bonus.completedCount >= totalSlots && !bonus.claimed && pendingDailyBonusClaimCycle != cycle.cycleId
         val progBg = if (bonus.claimed) 0xFF14532D.toInt() else if (bonusReady) 0xFF1E3A2F.toInt() else 0xFF1F242C.toInt()
         val progCol = if (bonus.claimed || bonusReady) 0xFF4ADE80.toInt() else theme.dailyAccent
         graphics.fill(progBadgeX, cursorY + 24, progBadgeX + progBadgeW, cursorY + 35, progBg)
@@ -1099,7 +1313,10 @@ class AnnouncementsScreen(private var activeSection: Int = SECTION_DAILY) : Scre
                 val lbl = Component.literal("Reclamar").withStyle { it.withBold(true) }
                 graphics.drawCenteredString(font, lbl, btnX + btnW / 2, btnY + 7, 0xFFFFFFFF.toInt())
                 clickRegions.add(ClickRegion(btnX, btnY, btnX + btnW, btnY + btnH) {
-                    ClientPlayNetworking.send(BulletinActionPayload("claimDailyBonus", cycle.cycleId))
+                    if (pendingDailyBonusClaimCycle != cycle.cycleId) {
+                        pendingDailyBonusClaimCycle = cycle.cycleId
+                        ClientPlayNetworking.send(BulletinActionPayload("claimDailyBonus", cycle.cycleId))
+                    }
                 })
             }
             else -> {
@@ -1186,26 +1403,29 @@ class AnnouncementsScreen(private var activeSection: Int = SECTION_DAILY) : Scre
                 val clippedSummary = font.plainSubstrByWidth(summary, cardW - 20)
                 graphics.drawString(font, Component.literal(clippedSummary).withStyle { it.withBold(true) }, cardLeft + 10, cursorY + 29, summaryCol, false)
 
-                val statusLabel = when {
-                    slot.claimed -> "RECLAMADA"
-                    readyToClaim -> "LISTA PARA RECLAMAR"
-                    else -> "ACTIVA"
+                val statusReserveW = if (readyToClaim) {
+                    val pillText = "RECLAMAR"
+                    val pillW = font.width(pillText) + 8
+                    val pillX = cardRight - pillW - 6
+                    val pillY = cursorY + 43
+                    graphics.fill(pillX, pillY, pillX + pillW, pillY + 11, 0xFF2B210B.toInt())
+                    graphics.renderOutline(pillX, pillY, pillW, 11, 0xFFFBBF24.toInt())
+                    graphics.drawString(font, pillText, pillX + 4, pillY + 2, 0xFFFBBF24.toInt(), false)
+                    pillW + 12
+                } else {
+                    val statusLabel = if (slot.claimed) "RECLAMADA" else "ACTIVA"
+                    val statusCol = if (slot.claimed) 0xFF34D399.toInt() else theme.dailyAccent
+                    val statusW = font.width(statusLabel)
+                    graphics.drawString(font, statusLabel, cardRight - statusW - 8, cursorY + 45, statusCol, false)
+                    statusW + 14
                 }
-                val statusCol = when {
-                    slot.claimed -> 0xFF34D399.toInt()
-                    readyToClaim -> 0xFFFBBF24.toInt()
-                    else -> theme.dailyAccent
-                }
-                val statusComp = Component.literal(statusLabel).withStyle { it.withBold(readyToClaim || slot.claimed) }
-                val statusW = font.width(statusComp)
-                graphics.drawString(font, statusComp, cardRight - statusW - 8, cursorY + 45, statusCol, false)
 
                 drawInlineRewardsRow(
                     graphics,
                     slotMission,
                     cardLeft + 10,
                     cursorY + 42,
-                    cardRight - statusW - 14,
+                    cardRight - statusReserveW,
                     mouseInsideView,
                     mouseX,
                     mouseY,
@@ -1360,18 +1580,28 @@ class AnnouncementsScreen(private var activeSection: Int = SECTION_DAILY) : Scre
                 graphics.drawString(font, font.plainSubstrByWidth(summary, cardW - 20), cardLeft + 10, rowY, summaryCol, false)
 
                 val rewardRowY = cursorY + cardH - 17
-                val statusLabel = if (completed) "LISTA PARA RECLAMAR" else "ACTIVA"
-                val statusCol = if (completed) 0xFFFBBF24.toInt() else baseAccent
-                val statusComp = Component.literal(statusLabel).withStyle { it.withBold(completed) }
-                val statusW = font.width(statusComp)
-                graphics.drawString(font, statusComp, cardRight - statusW - 8, rewardRowY + 2, statusCol, false)
+                val statusReserveW = if (completed) {
+                    val pillText = "RECLAMAR"
+                    val pillW = font.width(pillText) + 8
+                    val pillX = cardRight - pillW - 6
+                    val pillY = rewardRowY + 1
+                    graphics.fill(pillX, pillY, pillX + pillW, pillY + 11, 0xFF2B210B.toInt())
+                    graphics.renderOutline(pillX, pillY, pillW, 11, 0xFFFBBF24.toInt())
+                    graphics.drawString(font, pillText, pillX + 4, pillY + 2, 0xFFFBBF24.toInt(), false)
+                    pillW + 12
+                } else {
+                    val statusLabel = "ACTIVA"
+                    val statusW = font.width(statusLabel)
+                    graphics.drawString(font, statusLabel, cardRight - statusW - 8, rewardRowY + 2, baseAccent, false)
+                    statusW + 14
+                }
 
                 drawInlineRewardsRow(
                     graphics,
                     mission,
                     cardLeft + 10,
                     rewardRowY,
-                    cardRight - statusW - 14,
+                    cardRight - statusReserveW,
                     mouseInsideView,
                     mouseX,
                     mouseY,
@@ -1721,7 +1951,9 @@ class AnnouncementsScreen(private var activeSection: Int = SECTION_DAILY) : Scre
             drawScaledComponent(graphics, claimComp, barLeft + (barW - textW) / 2, barTop + 6, 1.15f, 0xFFFFFFFF.toInt())
 
             clickRegions.add(ClickRegion(barLeft, barTop, barRight, barBottom, requiresViewportBounds = false) {
-                ClientPlayNetworking.send(BulletinActionPayload("claim", selected.id))
+                if (snapshot.state.claimedMissions.add(selected.id)) {
+                    ClientPlayNetworking.send(BulletinActionPayload("claim", selected.id))
+                }
             })
         } else if (claimed) {
             graphics.fill(barLeft, barTop, barRight, barBottom, 0xFF11221A.toInt())
@@ -2172,23 +2404,39 @@ class AnnouncementsScreen(private var activeSection: Int = SECTION_DAILY) : Scre
 private data class BulletinTexture(val id: ResourceLocation, val width: Int, val height: Int)
 
 private object BulletinImages {
-    private val cache = mutableMapOf<String, BulletinTexture>()
+    private val cache = ConcurrentHashMap<String, BulletinTexture>()
+    private val pendingDecoded = ConcurrentHashMap<String, NativeImage>()
+    private val loadingOrFailed = ConcurrentHashMap.newKeySet<String>()
     private val sequence = AtomicInteger()
 
     fun texture(dataUrl: String): BulletinTexture? {
         if (!dataUrl.startsWith("data:image/")) return null
-        return runCatching {
-            cache.getOrPut(dataUrl) {
-                require(dataUrl.length <= 180_000)
-                val separator = dataUrl.indexOf(',')
-                require(separator > 0)
-                val bytes = Base64.getDecoder().decode(dataUrl.substring(separator + 1))
-                val image = NativeImage.read(ByteArrayInputStream(bytes))
-                require(image.width <= 512 && image.height <= 512)
-                val id = ResourceLocation.fromNamespaceAndPath("desgraciamon4_announcements", "announcement_${sequence.incrementAndGet()}")
-                Minecraft.getInstance().textureManager.register(id, DynamicTexture(image))
-                BulletinTexture(id, image.width, image.height)
+        cache[dataUrl]?.let { return it }
+
+        pendingDecoded.remove(dataUrl)?.let { image ->
+            val id = ResourceLocation.fromNamespaceAndPath("desgraciamon4_announcements", "announcement_${sequence.incrementAndGet()}")
+            Minecraft.getInstance().textureManager.register(id, DynamicTexture(image))
+            val tex = BulletinTexture(id, image.width, image.height)
+            cache[dataUrl] = tex
+            return tex
+        }
+
+        if (loadingOrFailed.add(dataUrl)) {
+            CompletableFuture.runAsync {
+                runCatching {
+                    require(dataUrl.length <= 180_000)
+                    val separator = dataUrl.indexOf(',')
+                    require(separator > 0)
+                    val bytes = Base64.getDecoder().decode(dataUrl.substring(separator + 1))
+                    val image = NativeImage.read(ByteArrayInputStream(bytes))
+                    if (image.width > 512 || image.height > 512) {
+                        image.close()
+                        error("Image exceeds max size")
+                    }
+                    pendingDecoded[dataUrl] = image
+                }
             }
-        }.getOrNull()
+        }
+        return null
     }
 }

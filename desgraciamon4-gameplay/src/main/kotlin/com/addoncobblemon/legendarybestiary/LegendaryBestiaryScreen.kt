@@ -37,6 +37,11 @@ class LegendaryBestiaryScreen : Screen(TextCatalog.component("screen.title")) {
     private var filter = BestiaryFilter.ALL
     private var scrollOffset = 0
     private lateinit var searchBox: EditBox
+    private var cachedEntriesSource: List<LegendaryBestiaryEntry>? = null
+    private var cachedFilter: BestiaryFilter? = null
+    private var cachedQuery: String? = null
+    private var cachedFilteredEntries: List<LegendaryBestiaryEntry> = emptyList()
+    private val speciesCache = HashMap<String, Species?>()
 
     // Selected entry & 3D preview model
     private var selectedSpeciesId: String? = null
@@ -178,9 +183,21 @@ class LegendaryBestiaryScreen : Screen(TextCatalog.component("screen.title")) {
         }
     }
 
+    private fun getSpeciesCached(speciesId: String): Species? {
+        val baseId = speciesId.substringBefore('#')
+        return speciesCache.computeIfAbsent(baseId) { key ->
+            val res = ResourceLocation.tryParse(if (':' in key) key else "cobblemon:$key")
+            res?.let { PokemonSpecies.getByIdentifier(it) }
+        }
+    }
+
     private fun getFilteredEntries(): List<LegendaryBestiaryEntry> {
+        val source = LegendaryBestiaryClientData.entries
         val query = if (::searchBox.isInitialized) searchBox.value.trim().lowercase() else ""
-        return LegendaryBestiaryClientData.entries.filter { entry ->
+        if (cachedEntriesSource === source && cachedFilter == filter && cachedQuery == query) {
+            return cachedFilteredEntries
+        }
+        val filtered = source.filter { entry ->
             val matchesFilter = when (filter) {
                 BestiaryFilter.ALL -> true
                 BestiaryFilter.CAPTURED -> entry.captured
@@ -188,6 +205,11 @@ class LegendaryBestiaryScreen : Screen(TextCatalog.component("screen.title")) {
             }
             matchesFilter && (query.isEmpty() || entry.name.lowercase().contains(query) || entry.speciesId.lowercase().contains(query))
         }
+        cachedEntriesSource = source
+        cachedFilter = filter
+        cachedQuery = query
+        cachedFilteredEntries = filtered
+        return filtered
     }
 
     private fun selectEntry(entry: LegendaryBestiaryEntry) {
@@ -277,11 +299,8 @@ class LegendaryBestiaryScreen : Screen(TextCatalog.component("screen.title")) {
         val localMouseX = ((mouseX - renderX) / uiScale).toInt()
         val localMouseY = ((mouseY - renderY) / uiScale).toInt()
 
-        // 1. Blur the 3D game world in the background
-        renderBlurredBackground(partialTick)
-
-        // 2. Dark transparent backdrop on top of the blurred world
-        guiGraphics.fill(0, 0, width, height, 0xB8070B10.toInt())
+        // 1. Dark transparent backdrop (skip heavy blur shader for low-end PC responsiveness)
+        guiGraphics.fill(0, 0, width, height, 0xCC070B10.toInt())
 
         val matrices = guiGraphics.pose()
         matrices.pushPose()
@@ -308,12 +327,9 @@ class LegendaryBestiaryScreen : Screen(TextCatalog.component("screen.title")) {
         // Header top accent line (celestial gold-emerald gradient)
         guiGraphics.fill(guiLeft + 2, guiTop + 1, guiLeft + guiWidth - 2, guiTop + 3, 0xFFFFD15C.toInt())
 
-        // Header Title & Brand
+        // Header Title
         val title = Component.literal("").append(TextCatalog.component("header.title")).withStyle { it.withColor(0xFFFFE58F.toInt()).withBold(true) }
         guiGraphics.drawString(font, title, guiLeft + 12, guiTop + 10, 0xFFFFE58F.toInt(), false)
-
-        val subtitle = Component.literal("Crónicas Sagradas").withStyle { it.withColor(0xFF7E918D.toInt()) }
-        guiGraphics.drawString(font, subtitle, guiLeft + 16 + font.width(title), guiTop + 10, 0xFF7E918D.toInt(), false)
 
         val allEntries = LegendaryBestiaryClientData.entries
         val capturedCount = allEntries.count { it.captured }
@@ -400,8 +416,7 @@ class LegendaryBestiaryScreen : Screen(TextCatalog.component("screen.title")) {
             guiGraphics.fill(listX + 2, y, listX + 5, y + itemHeight - 2, accentColor)
 
             // Pokémon name & Dex number
-            val res = ResourceLocation.tryParse(entry.speciesId.substringBefore("#"))
-            val species = res?.let { PokemonSpecies.getByIdentifier(it) }
+            val species = getSpeciesCached(entry.speciesId)
             val dexStr = species?.let { "#%04d".format(it.nationalPokedexNumber) } ?: ""
 
             guiGraphics.drawString(font, dexStr, listX + 8, y + 4, 0xFF7CD4FD.toInt(), false)
@@ -435,8 +450,8 @@ class LegendaryBestiaryScreen : Screen(TextCatalog.component("screen.title")) {
             ?: LegendaryBestiaryClientData.entries.find { it.speciesId == selectedSpeciesId }
             ?: return
 
-        val res = ResourceLocation.tryParse(entry.speciesId.substringBefore("#"))
-        val species = res?.let { PokemonSpecies.getByIdentifier(it) }
+        val species = getSpeciesCached(entry.speciesId)
+        val res = species?.resourceIdentifier ?: ResourceLocation.tryParse(entry.speciesId.substringBefore("#"))
 
         // Showcase main background
         guiGraphics.fill(rightX, rightY, rightX + rightWidth, rightY + rightHeight, 0xE8101822.toInt())

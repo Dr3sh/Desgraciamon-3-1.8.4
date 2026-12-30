@@ -41,6 +41,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
@@ -75,9 +76,13 @@ final class GuildScreen extends Screen {
    private String lastVaultClickSlotKey = "";
    private int lastVaultClickButton = -1;
    private ItemStack lastVaultDiffHeldTarget = ItemStack.EMPTY;
+   private long lastVaultShiftClickTimeMs = 0L;
+   private String lastVaultShiftClickSlotKey = "";
+   private ItemStack lastVaultShiftClickTemplate = ItemStack.EMPTY;
    private List<ItemStack> localVault = null;
    private int pendingVaultOps = 0;
    private long lastVaultOpTimeMs = 0L;
+   private boolean vaultInteracted = false;
    private ItemStack hoveredVaultTooltip = ItemStack.EMPTY;
    private String hoveredLogTooltip = "";
    private static final Map<String, ItemStack> ITEM_CACHE = new HashMap<>();
@@ -260,7 +265,7 @@ final class GuildScreen extends Screen {
          String lower = rest.toLowerCase(Locale.ROOT);
          if (lower.contains("depositó") || lower.contains("guardó") || lower.contains("creó") || lower.contains("unió")) {
             color = -13381254;
-         } else if (lower.contains("retiró") || lower.contains("borró") || lower.contains("devolvió")) {
+         } else if (lower.contains("retiró") || lower.contains("sacó") || lower.contains("borró") || lower.contains("devolvió")) {
             color = -22016;
          } else if (lower.contains("ascendió") || lower.contains("transfirió")) {
             color = -10496;
@@ -276,8 +281,36 @@ final class GuildScreen extends Screen {
       }
    }
 
+   private static String resolveLogTranslations(String text) {
+      if (text == null || !text.contains("§TR:")) {
+         return text;
+      }
+      StringBuilder out = new StringBuilder(text.length());
+      int pos = 0;
+      while (pos < text.length()) {
+         int start = text.indexOf("§TR:", pos);
+         if (start < 0) {
+            out.append(text, pos, text.length());
+            break;
+         }
+         int end = text.indexOf("§ENDTR", start + 4);
+         if (end < 0) {
+            out.append(text, pos, text.length());
+            break;
+         }
+         out.append(text, pos, start);
+         String payload = text.substring(start + 4, end);
+         int sep = payload.indexOf('|');
+         String key = sep >= 0 ? payload.substring(0, sep) : payload;
+         String fallback = sep >= 0 ? payload.substring(sep + 1) : payload;
+         out.append(I18n.exists(key) ? I18n.get(key) : fallback);
+         pos = end + 6;
+      }
+      return out.toString();
+   }
+
    private int renderLogEntryCard(GuiGraphics graphics, String raw, int x, int y, int cardW, int mouseX, int mouseY) {
-      GuildScreen.ParsedLogEntry entry = parseLogEntry(raw);
+      GuildScreen.ParsedLogEntry entry = parseLogEntry(resolveLogTranslations(raw));
       List<FormattedCharSequence> lines = this.font.split(Component.literal(entry.actionText()), cardW - 14);
       int cardH = Math.max(26, 15 + lines.size() * 10);
       boolean isHovered = mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
@@ -423,8 +456,9 @@ final class GuildScreen extends Screen {
 
    private void playPcGrabSound() {
       try {
-         if (this.minecraft != null) {
-            this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(CobblemonSounds.PC_GRAB, 1.0F));
+         int vol = GuildClientConfig.getUiSoundVolume();
+         if (vol > 0 && this.minecraft != null) {
+            this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(CobblemonSounds.PC_GRAB, 1.0F, vol / 100.0F));
          }
       } catch (Throwable var2) {
       }
@@ -436,8 +470,9 @@ final class GuildScreen extends Screen {
 
    private void playPcDropSound() {
       try {
-         if (this.minecraft != null) {
-            this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(CobblemonSounds.PC_DROP, 1.0F));
+         int vol = GuildClientConfig.getUiSoundVolume();
+         if (vol > 0 && this.minecraft != null) {
+            this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(CobblemonSounds.PC_DROP, 1.0F, vol / 100.0F));
          }
       } catch (Throwable var2) {
       }
@@ -449,20 +484,34 @@ final class GuildScreen extends Screen {
 
    private void playDenySound() {
       try {
-         if (this.minecraft != null) {
-            this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.VILLAGER_NO, 1.0F));
+         int vol = GuildClientConfig.getUiSoundVolume();
+         if (vol > 0 && this.minecraft != null) {
+            this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.VILLAGER_NO, 1.0F, vol / 100.0F));
          }
       } catch (Throwable var2) {
       }
    }
 
+   private void flushVaultOnExit() {
+      if (this.vaultInteracted) {
+         this.vaultInteracted = false;
+         ClientPlayNetworking.send(new GuildRequestPayload("VAULT_CLOSE", "", BigInteger.ZERO));
+      }
+   }
+
    public void onClose() {
+      this.flushVaultOnExit();
       this.heldPokemon = null;
       this.heldVaultItem = null;
       this.vaultDragButton = -1;
       this.vaultDragMoved = false;
       this.vaultDragSlots.clear();
       super.onClose();
+   }
+
+   public void removed() {
+      this.flushVaultOnExit();
+      super.removed();
    }
 
    GuildScreen() {
@@ -481,7 +530,6 @@ final class GuildScreen extends Screen {
    }
 
    protected void init() {
-      PlayerAvatarHelper.clearCache();
       float margin = 10.0F;
       float maxW = (float)this.width - margin * 2.0F;
       float maxH = (float)this.height - margin * 2.0F;
@@ -857,8 +905,8 @@ final class GuildScreen extends Screen {
       List<String> rawShared = new ArrayList<>(
          data.waypoints()
             .stream()
-            .filter(encodedx -> encodedx.split("\\|", 9).length == 9)
-            .filter(encodedx -> encodedx.split("\\|", 9)[1].equals("true"))
+            .filter(encodedx -> encodedx.split("\\|", -1).length >= 9)
+            .filter(encodedx -> encodedx.split("\\|", -1)[1].equals("true"))
             .toList()
       );
       List<String> filteredShared = this.filterSharedWaypoints(rawShared, this.waypointDimFilter);
@@ -867,7 +915,7 @@ final class GuildScreen extends Screen {
 
       for (int row = 0; row < visible && this.sharedWaypointScroll + row < filteredShared.size(); row++) {
          String encoded = filteredShared.get(this.sharedWaypointScroll + row);
-         String[] parts = encoded.split("\\|", 9);
+         String[] parts = encoded.split("\\|", -1);
          String name = decode(parts[2]);
          String id = parts[0];
          String uploader = decode(parts[7]);
@@ -895,7 +943,21 @@ final class GuildScreen extends Screen {
       if (this.selectedLocalWaypoint >= 0 && this.selectedLocalWaypoint < filteredLocal.size()) {
          this.addAction("Compartir waypoint en gremio", this.contentX, footerY, Math.min(220, this.contentWidth), 26, this::uploadSelectedWaypoint, true);
       } else if (!this.selectedGuildWaypoint.isBlank()) {
-         this.addAction("Copiar a mis waypoints locales", this.contentX, footerY, Math.min(210, this.contentWidth), 26, this::copySelectedGuildWaypoint, true);
+         String selectedEncoded = rawShared.stream()
+            .filter(encoded -> encoded.split("\\|", -1)[0].equals(this.selectedGuildWaypoint))
+            .findFirst()
+            .orElse(null);
+         if (selectedEncoded != null && this.canDeleteGuildWaypoint(data, selectedEncoded)) {
+            int copyW = Math.min(200, this.contentWidth);
+            this.addAction("Copiar a mis waypoints locales", this.contentX, footerY, copyW, 26, this::copySelectedGuildWaypoint, true);
+            int delX = this.contentX + copyW + 8;
+            int delW = Math.min(140, this.contentWidth - copyW - 8);
+            if (delW >= 80) {
+               this.addAction("Eliminar waypoint", delX, footerY, delW, 26, this::deleteSelectedGuildWaypoint, false);
+            }
+         } else {
+            this.addAction("Copiar a mis waypoints locales", this.contentX, footerY, Math.min(210, this.contentWidth), 26, this::copySelectedGuildWaypoint, true);
+         }
       }
    }
 
@@ -905,7 +967,7 @@ final class GuildScreen extends Screen {
 
    private List<String> filterSharedWaypoints(List<String> list, int filter) {
       return filter == 0 ? list : list.stream().filter(raw -> {
-         String[] parts = raw.split("\\|", 9);
+         String[] parts = raw.split("\\|", -1);
          return parts.length > 3 && matchesDimFilter(parts[3], filter);
       }).toList();
    }
@@ -1119,7 +1181,7 @@ final class GuildScreen extends Screen {
                graphics.pose().popPose();
                graphics.flush();
             } else {
-               renderSlotPokemon3D(graphics, this.heldPokemon.species(), this.heldPokemon.shiny(), this.heldPokemon.form(), localMouseX - offset, localMouseY - offset, offset * 2);
+               this.renderSlotPokemon3D(graphics, this.heldPokemon.species(), this.heldPokemon.shiny(), this.heldPokemon.form(), localMouseX - offset, localMouseY - offset, offset * 2, false);
             }
 
             graphics.pose().pushPose();
@@ -1164,7 +1226,9 @@ final class GuildScreen extends Screen {
    private void initVault(GuildSyncPayload data) {
       this.hoveredVaultTooltip = ItemStack.EMPTY;
       this.hoveredLogTooltip = "";
-      this.refreshLocalVaultFrom(data);
+      if (this.localVault == null || this.pendingVaultOps == 0) {
+         this.refreshLocalVaultFrom(data);
+      }
    }
 
    private void refreshLocalVaultFrom(GuildSyncPayload data) {
@@ -1292,7 +1356,7 @@ final class GuildScreen extends Screen {
       }
       ItemStack real = this.getLocalSlot(this.heldVaultItem.container, this.heldVaultItem.slot, this.minecraft.player);
       int needed = this.heldVaultItem.stack.getCount() + this.heldVaultItem.remainingInSource;
-      if (real.isEmpty() || !ItemStack.isSameItemSameComponents(real, this.heldVaultItem.stack) || real.getCount() < needed) {
+      if (real.isEmpty() || !ItemStack.isSameItemSameComponents(real, this.heldVaultItem.stack) || real.getCount() != needed) {
          this.heldVaultItem = null;
          this.vaultDragButton = -1;
          this.vaultDragMoved = false;
@@ -1476,7 +1540,7 @@ final class GuildScreen extends Screen {
    private int computeVaultDragPerSlot() {
       if (!this.vaultDragMoved || this.heldVaultItem == null || this.vaultDragSlots.isEmpty()) return 0;
       int heldCount = this.heldVaultItem.stack.getCount();
-      if (this.vaultDragButton == 0) {
+      if (this.vaultDragButton == 0 || this.vaultDragButton == 2) {
          return Math.max(1, heldCount / this.vaultDragSlots.size());
       }
       return this.vaultDragButton == 1 ? 1 : 0;
@@ -1572,25 +1636,99 @@ final class GuildScreen extends Screen {
          LocalPlayer player = this.minecraft.player;
          boolean shift = hasShiftDown();
          String slotKey = this.findVaultSlotKeyAt(mouseX, mouseY);
-         if (slotKey == null) return false;
-         if (!shift && this.heldVaultItem != null && (button == 0 || button == 1) && this.canVaultDragInto(slotKey)) {
-            this.vaultDragButton = button;
-            this.vaultDragMoved = false;
-            this.vaultDragSlots.clear();
-            this.vaultDragSlots.add(slotKey);
-            return true;
+         if (slotKey == null) {
+            if (this.heldVaultItem != null && (button == 0 || button == 1)) {
+               boolean outsidePanel = mouseX < (double)this.panelX
+                  || mouseX >= (double)(this.panelX + this.panelWidth)
+                  || mouseY < (double)this.panelY
+                  || mouseY >= (double)(this.panelY + this.panelHeight);
+               if (outsidePanel) {
+                  String targetContainer = this.heldVaultItem.container;
+                  int targetSlot = this.heldVaultItem.slot;
+                  ItemStack slotStack = this.getLocalSlot(targetContainer, targetSlot, player);
+                  if (!slotStack.isEmpty()) {
+                     int dropCount = button == 0 ? Math.min(slotStack.getCount(), this.heldVaultItem.stack.getCount()) : 1;
+                     ItemStack rem = slotStack.getCount() > dropCount ? slotStack.copyWithCount(slotStack.getCount() - dropCount) : ItemStack.EMPTY;
+                     this.setLocalSlot(targetContainer, targetSlot, player, rem);
+                     this.heldVaultItem.stack.shrink(dropCount);
+                     if (this.heldVaultItem.stack.isEmpty()) {
+                        this.heldVaultItem = null;
+                     }
+                     this.pendingVaultOps++;
+                     this.lastVaultOpTimeMs = System.currentTimeMillis();
+                     send("VAULT_THROW", targetContainer + "|" + targetSlot + "|C:" + dropCount, 0);
+                     this.playVaultSound();
+                     return true;
+                  }
+               }
+            }
+            return false;
          }
+
          String[] parts = slotKey.split("\\|", 2);
          String container = parts[0];
          int slot = Integer.parseInt(parts[1]);
          ItemStack stack = this.getLocalSlot(container, slot, player);
-
          long nowMs = System.currentTimeMillis();
+
+         if (shift && button == 0) {
+            boolean isShiftDoubleClick = nowMs - this.lastVaultShiftClickTimeMs <= 350L
+               && slotKey.equals(this.lastVaultShiftClickSlotKey)
+               && !this.lastVaultShiftClickTemplate.isEmpty();
+            if (isShiftDoubleClick) {
+               ItemStack targetTemplate = this.lastVaultShiftClickTemplate.copy();
+               this.lastVaultShiftClickTimeMs = 0L;
+               this.lastVaultShiftClickTemplate = ItemStack.EMPTY;
+               int limit = "PLAYER".equals(container) ? 36 : 27;
+               int refSlot = -1;
+               for (int i = 0; i < limit; i++) {
+                  if (this.heldVaultItem != null && this.heldVaultItem.container.equals(container) && this.heldVaultItem.slot == i) {
+                     continue;
+                  }
+                  ItemStack s = this.getLocalSlot(container, i, player);
+                  if (s != null && !s.isEmpty() && ItemStack.isSameItemSameComponents(targetTemplate, s)) {
+                     refSlot = i;
+                     break;
+                  }
+               }
+               if (refSlot >= 0) {
+                  boolean movedAny = false;
+                  for (int i = 0; i < limit; i++) {
+                     if (this.heldVaultItem != null && this.heldVaultItem.container.equals(container) && this.heldVaultItem.slot == i) {
+                        continue;
+                     }
+                     ItemStack s = this.getLocalSlot(container, i, player);
+                     if (s != null && !s.isEmpty() && ItemStack.isSameItemSameComponents(targetTemplate, s)) {
+                        if (this.applyLocalQuickMove(container, i, player)) {
+                           movedAny = true;
+                        }
+                     }
+                  }
+                  if (movedAny) {
+                     this.pendingVaultOps++;
+                     this.lastVaultOpTimeMs = System.currentTimeMillis();
+                     send("VAULT_MOVE_ALL_MATCHING", container + "|" + container + "|" + refSlot, 0);
+                     this.playVaultSound();
+                     return true;
+                  }
+               }
+               return true;
+            }
+            if (stack != null && !stack.isEmpty()) {
+               this.lastVaultShiftClickTimeMs = nowMs;
+               this.lastVaultShiftClickSlotKey = slotKey;
+               this.lastVaultShiftClickTemplate = stack.copy();
+            } else {
+               this.lastVaultShiftClickTemplate = ItemStack.EMPTY;
+            }
+            return this.handleSlotClick(container, slot, stack, button, true, player);
+         }
+
          boolean isDoubleClick = button == 0 && !shift
             && nowMs - this.lastVaultClickTimeMs <= 350L
             && slotKey.equals(this.lastVaultClickSlotKey)
             && this.lastVaultClickButton == 0;
-         this.lastVaultClickTimeMs = nowMs;
+         this.lastVaultClickTimeMs = isDoubleClick ? 0L : nowMs;
          this.lastVaultClickSlotKey = slotKey;
          this.lastVaultClickButton = button;
 
@@ -1620,6 +1758,12 @@ final class GuildScreen extends Screen {
                      this.pendingVaultOps++;
                      this.lastVaultOpTimeMs = System.currentTimeMillis();
                      send("VAULT_MOVE_ALL_MATCHING", container + "|" + this.heldVaultItem.container + "|" + this.heldVaultItem.slot, 0);
+                     ItemStack refreshedHeld = this.getLocalSlot(this.heldVaultItem.container, this.heldVaultItem.slot, player);
+                     if (refreshedHeld.isEmpty()) {
+                        this.heldVaultItem = null;
+                     } else {
+                        this.heldVaultItem = new GuildScreen.HeldVaultItem(this.heldVaultItem.container, this.heldVaultItem.slot, refreshedHeld.copy(), 0);
+                     }
                      this.playVaultSound();
                      return true;
                   }
@@ -1648,6 +1792,14 @@ final class GuildScreen extends Screen {
             this.lastVaultDiffHeldTarget = ItemStack.EMPTY;
          }
 
+         if (!shift && this.heldVaultItem != null && (button == 0 || button == 1 || button == 2) && this.canVaultDragInto(slotKey)) {
+            this.vaultDragButton = button;
+            this.vaultDragMoved = false;
+            this.vaultDragSlots.clear();
+            this.vaultDragSlots.add(slotKey);
+            return true;
+         }
+
          return this.handleSlotClick(container, slot, stack, button, shift, player);
       } else {
          return false;
@@ -1658,7 +1810,8 @@ final class GuildScreen extends Screen {
       if (button != 0 && button != 1) {
          return false;
       } else if (shift) {
-         if (this.heldVaultItem == null && targetStack != null && !targetStack.isEmpty()) {
+         boolean isHeldSource = this.heldVaultItem != null && this.heldVaultItem.container.equals(targetContainer) && this.heldVaultItem.slot == targetSlot;
+         if (!isHeldSource && targetStack != null && !targetStack.isEmpty()) {
             if (this.applyLocalQuickMove(targetContainer, targetSlot, player)) {
                this.pendingVaultOps++;
                this.lastVaultOpTimeMs = System.currentTimeMillis();
@@ -1745,7 +1898,7 @@ final class GuildScreen extends Screen {
                   return false;
                }
             } else {
-               if (button == 0 && this.heldVaultItem.remainingInSource == 0) {
+               if ((button == 0 || button == 1) && this.heldVaultItem.remainingInSource == 0) {
                   int srcCount = this.getSlotCount(this.heldVaultItem.container, this.heldVaultItem.slot, player);
                   if (this.heldVaultItem.stack.getCount() == srcCount) {
                      ItemStack swappedTarget = targetStack.copy();
@@ -2166,7 +2319,7 @@ final class GuildScreen extends Screen {
                   graphics.pose().popPose();
                   graphics.flush();
                } else {
-                  renderSlotPokemon3D(graphics, px.species(), px.shiny(), px.form(), sx + 2, sy + 2, slotSize - 6);
+                  this.renderSlotPokemon3D(graphics, px.species(), px.shiny(), px.form(), sx + 1, sy + 1, slotSize - 4, true);
                }
 
                graphics.pose().pushPose();
@@ -2542,7 +2695,7 @@ final class GuildScreen extends Screen {
       }
 
       List<String> rawShared = new ArrayList<>(
-         data.waypoints().stream().filter(encoded -> encoded.split("\\|", 9).length == 9).filter(encoded -> encoded.split("\\|", 9)[1].equals("true")).toList()
+         data.waypoints().stream().filter(encoded -> encoded.split("\\|", -1).length >= 9).filter(encoded -> encoded.split("\\|", -1)[1].equals("true")).toList()
       );
       List<String> filteredShared = this.filterSharedWaypoints(rawShared, this.waypointDimFilter);
       if (filteredShared.isEmpty()) {
@@ -2562,8 +2715,9 @@ final class GuildScreen extends Screen {
             String raw = rawRows.get(i);
             String lower = raw.toLowerCase(Locale.ROOT);
             boolean isVault = lower.contains("cofre");
+            boolean isMoney = lower.contains(" $") || lower.contains("banco");
             boolean isPc = lower.contains("guardó") || lower.contains("retiró") || raw.contains("POKEMON") || raw.contains("§DATA:");
-            if (isVault) {
+            if (isVault || isMoney) {
                isPc = false;
             }
 
@@ -2875,7 +3029,7 @@ final class GuildScreen extends Screen {
       graphics.fill(x + 2, y + 2, x + 18, y + 18, softenWithGray(raw));
    }
 
-   private static void renderSlotPokemon3D(GuiGraphics graphics, String species, boolean shiny, String form, int x, int y, int size) {
+   private void renderSlotPokemon3D(GuiGraphics graphics, String species, boolean shiny, String form, int x, int y, int size, boolean clipToSlot) {
       try {
          String clean = species == null ? "" : species.toLowerCase(Locale.ROOT).replace(" ", "_");
          String shortName = clean.contains(":") ? clean.substring(clean.indexOf(':') + 1) : clean;
@@ -2897,32 +3051,66 @@ final class GuildScreen extends Screen {
             }
             FloatingState state = new FloatingState();
             state.setCurrentAspects(aspects);
+
+            float animScale = 1.0F;
+            if (this.animateOpening) {
+               float progress = this.openingProgress();
+               float eased = 1.0F - (float)Math.pow((double)(1.0F - progress), 3.0);
+               animScale = 0.08F + eased * 0.92F;
+            }
+
+            boolean scissorEnabled = false;
             graphics.flush();
             RenderSystem.enableDepthTest();
+            if (clipToSlot) {
+               float centerX = (float)this.panelWidth / 2.0F;
+               float centerY = (float)this.panelHeight / 2.0F;
+               float vx1 = centerX + ((float)x - centerX) * animScale;
+               float vy1 = centerY + ((float)y - centerY) * animScale;
+               float vx2 = centerX + ((float)(x + size) - centerX) * animScale;
+               float vy2 = centerY + ((float)(y + size) - centerY) * animScale;
+               int scX1 = Math.round(this.renderX + vx1 * this.uiScale);
+               int scY1 = Math.round(this.renderY + vy1 * this.uiScale);
+               int scX2 = Math.round(this.renderX + vx2 * this.uiScale);
+               int scY2 = Math.round(this.renderY + vy2 * this.uiScale);
+               if (scX2 > scX1 && scY2 > scY1) {
+                  graphics.enableScissor(scX1, scY1, scX2, scY2);
+                  scissorEnabled = true;
+               }
+            }
+
             graphics.pose().pushPose();
-            graphics.pose().translate(x + size / 2.0, y + size / 2.0 + 4.0, 250.0);
-            Quaternionf rot = new Quaternionf().rotationXYZ((float)Math.toRadians(12.0), (float)Math.toRadians(35.0), 0.0f);
-            PokemonGuiUtilsKt.drawProfilePokemon(
-               new RenderablePokemon(speciesObj, aspects, ItemStack.EMPTY),
-               graphics.pose(),
-               rot,
-               PoseType.PROFILE,
-               state,
-               0.0f,
-               Math.max(8.0f, size * 0.45f),
-               ProfileTransformType.PROFILE,
-               true,
-               1.0f,
-               1.0f,
-               1.0f,
-               1.0f,
-               0.0f,
-               0.0f,
-               15728880
-            );
-            graphics.pose().popPose();
-            graphics.flush();
-            return;
+            try {
+               graphics.pose().translate((double)x + (double)size / 2.0, (double)y + Math.max(2.0, (double)size * 0.16), 250.0);
+               graphics.pose().scale(1.0F, 1.0F, Math.max(0.05F, this.uiScale * animScale));
+               Quaternionf rot = new Quaternionf().rotationXYZ((float)Math.toRadians(12.0), (float)Math.toRadians(35.0), 0.0f);
+               PokemonGuiUtilsKt.drawProfilePokemon(
+                  new RenderablePokemon(speciesObj, aspects, ItemStack.EMPTY),
+                  graphics.pose(),
+                  rot,
+                  PoseType.PROFILE,
+                  state,
+                  0.0f,
+                  Math.max(7.0f, size * 0.34f),
+                  ProfileTransformType.SUMMARY,
+                  true,
+                  1.0f,
+                  1.0f,
+                  1.0f,
+                  1.0f,
+                  0.0f,
+                  0.0f,
+                  15
+               );
+               return;
+            } finally {
+               graphics.pose().popPose();
+               graphics.flush();
+               if (scissorEnabled) {
+                  graphics.disableScissor();
+               }
+               RenderSystem.disableDepthTest();
+            }
          }
       } catch (Throwable ignored) {}
       graphics.fill(x + 1, y + 1, x + size - 1, y + size - 1, -13807798);
@@ -3350,6 +3538,11 @@ final class GuildScreen extends Screen {
                }
             }
 
+            if (this.minecraft != null && !this.isAnyEditBoxFocused() && this.minecraft.options.keyInventory.matches(keyCode, scanCode)) {
+               this.onClose();
+               return true;
+            }
+
             if (this.tab == 3 && this.minecraft != null && this.minecraft.player != null && !this.isAnyEditBoxFocused()) {
                LocalPlayer player = this.minecraft.player;
                if (this.heldVaultItem == null && keyCode >= 49 && keyCode <= 57) {
@@ -3360,52 +3553,60 @@ final class GuildScreen extends Screen {
                      int targetSlot = Integer.parseInt(parts[1]);
                      int hotbarSlot = keyCode - 49;
                      if (!("PLAYER".equals(targetContainer) && targetSlot == hotbarSlot)) {
-                        this.applyLocalTransfer(targetContainer, targetSlot, "PLAYER", hotbarSlot, 64, true, player);
-                        this.pendingVaultOps++;
-                        this.lastVaultOpTimeMs = System.currentTimeMillis();
-                        send("VAULT_HOTBAR_SWAP", targetContainer + "|" + targetSlot + "|" + hotbarSlot, 0);
-                        this.playVaultSound();
+                        ItemStack a = this.getLocalSlot(targetContainer, targetSlot, player);
+                        ItemStack b = this.getLocalSlot("PLAYER", hotbarSlot, player);
+                        if (!a.isEmpty() || !b.isEmpty()) {
+                           ItemStack aCopy = a.isEmpty() ? ItemStack.EMPTY : a.copy();
+                           ItemStack bCopy = b.isEmpty() ? ItemStack.EMPTY : b.copy();
+                           this.setLocalSlot(targetContainer, targetSlot, player, bCopy);
+                           this.setLocalSlot("PLAYER", hotbarSlot, player, aCopy);
+                           this.pendingVaultOps++;
+                           this.lastVaultOpTimeMs = System.currentTimeMillis();
+                           send("VAULT_HOTBAR_SWAP", targetContainer + "|" + targetSlot + "|" + hotbarSlot, 0);
+                           this.playVaultSound();
+                        }
                      }
                      return true;
                   }
                }
 
                if (this.minecraft.options.keyDrop.matches(keyCode, scanCode)) {
-                  String targetContainer = null;
-                  int targetSlot = -1;
+                  boolean throwAll = hasControlDown();
                   if (this.heldVaultItem != null) {
-                     targetContainer = this.heldVaultItem.container;
-                     targetSlot = this.heldVaultItem.slot;
+                     String targetContainer = this.heldVaultItem.container;
+                     int targetSlot = this.heldVaultItem.slot;
+                     ItemStack stack = this.getLocalSlot(targetContainer, targetSlot, player);
+                     if (!stack.isEmpty()) {
+                        int dropCount = throwAll ? Math.min(stack.getCount(), this.heldVaultItem.stack.getCount()) : 1;
+                        ItemStack rem = stack.getCount() > dropCount ? stack.copyWithCount(stack.getCount() - dropCount) : ItemStack.EMPTY;
+                        this.setLocalSlot(targetContainer, targetSlot, player, rem);
+                        this.heldVaultItem.stack.shrink(dropCount);
+                        if (this.heldVaultItem.stack.isEmpty()) {
+                           this.heldVaultItem = null;
+                        }
+                        this.pendingVaultOps++;
+                        this.lastVaultOpTimeMs = System.currentTimeMillis();
+                        send("VAULT_THROW", targetContainer + "|" + targetSlot + "|C:" + dropCount, 0);
+                        this.playVaultSound();
+                        return true;
+                     }
                   } else {
                      String slotKey = this.findVaultSlotKeyAt(this.getLocalMouseX(), this.getLocalMouseY());
                      if (slotKey != null) {
                         String[] parts = slotKey.split("\\|", 2);
-                        targetContainer = parts[0];
-                        targetSlot = Integer.parseInt(parts[1]);
-                     }
-                  }
-                  if (targetContainer != null && targetSlot >= 0) {
-                     ItemStack stack = this.getLocalSlot(targetContainer, targetSlot, player);
-                     if (!stack.isEmpty()) {
-                        boolean throwAll = hasControlDown();
-                        int dropCount = throwAll ? stack.getCount() : 1;
-                        ItemStack rem = stack.getCount() > dropCount ? stack.copyWithCount(stack.getCount() - dropCount) : ItemStack.EMPTY;
-                        if ("VAULT".equals(targetContainer) && this.localVault != null && targetSlot < this.localVault.size()) {
-                           this.localVault.set(targetSlot, rem);
-                        } else if ("PLAYER".equals(targetContainer)) {
-                           player.getInventory().setItem(targetSlot, rem);
+                        String targetContainer = parts[0];
+                        int targetSlot = Integer.parseInt(parts[1]);
+                        ItemStack stack = this.getLocalSlot(targetContainer, targetSlot, player);
+                        if (!stack.isEmpty()) {
+                           int dropCount = throwAll ? stack.getCount() : 1;
+                           ItemStack rem = stack.getCount() > dropCount ? stack.copyWithCount(stack.getCount() - dropCount) : ItemStack.EMPTY;
+                           this.setLocalSlot(targetContainer, targetSlot, player, rem);
+                           this.pendingVaultOps++;
+                           this.lastVaultOpTimeMs = System.currentTimeMillis();
+                           send("VAULT_THROW", targetContainer + "|" + targetSlot + "|" + (throwAll ? "1" : "0"), 0);
+                           this.playVaultSound();
+                           return true;
                         }
-                        if (this.heldVaultItem != null && this.heldVaultItem.container.equals(targetContainer) && this.heldVaultItem.slot == targetSlot) {
-                           this.heldVaultItem.stack.shrink(dropCount);
-                           if (this.heldVaultItem.stack.isEmpty()) {
-                              this.heldVaultItem = null;
-                           }
-                        }
-                        this.pendingVaultOps++;
-                        this.lastVaultOpTimeMs = System.currentTimeMillis();
-                        send("VAULT_THROW", targetContainer + "|" + targetSlot + "|" + (throwAll ? "1" : "0"), 0);
-                        this.playVaultSound();
-                        return true;
                      }
                   }
                }
@@ -3612,8 +3813,8 @@ final class GuildScreen extends Screen {
    }
 
    private static boolean matchesPending(String encoded, GuildScreen.PendingWaypoint pending) {
-      String[] parts = encoded.split("\\|", 9);
-      return parts.length == 9
+      String[] parts = encoded.split("\\|", -1);
+      return parts.length >= 9
          && parts[1].equals("true")
          && decode(parts[2]).equalsIgnoreCase(pending.name())
          && parts[3].equals(pending.dimension())
@@ -3622,10 +3823,37 @@ final class GuildScreen extends Screen {
          && parts[6].equals(Integer.toString(pending.z()));
    }
 
+   private boolean canDeleteGuildWaypoint(GuildSyncPayload data, String encoded) {
+      if ("LEADER".equalsIgnoreCase(data.role()) || "OFFICER".equalsIgnoreCase(data.role())) {
+         return true;
+      }
+      if (this.minecraft == null || this.minecraft.player == null) {
+         return false;
+      }
+      String[] parts = encoded.split("\\|", -1);
+      if (parts.length >= 10 && !parts[9].isBlank() && parts[9].equalsIgnoreCase(this.minecraft.player.getUUID().toString())) {
+         return true;
+      }
+      if (parts.length >= 8) {
+         String uploader = decode(parts[7]);
+         return !uploader.isBlank() && uploader.equalsIgnoreCase(this.minecraft.player.getGameProfile().getName());
+      }
+      return false;
+   }
+
+   private void deleteSelectedGuildWaypoint() {
+      if (this.selectedGuildWaypoint.isBlank() || "pending".equals(this.selectedGuildWaypoint)) {
+         return;
+      }
+      send("WAYPOINT_DELETE", this.selectedGuildWaypoint, 0);
+      this.selectedGuildWaypoint = "";
+      this.rebuildWidgets();
+   }
+
    private void copySelectedGuildWaypoint() {
       for (String encoded : GuildClientState.data.waypoints()) {
-         String[] parts = encoded.split("\\|", 9);
-         if (parts.length == 9 && parts[0].equals(this.selectedGuildWaypoint) && parts[1].equals("true")) {
+         String[] parts = encoded.split("\\|", -1);
+         if (parts.length >= 9 && parts[0].equals(this.selectedGuildWaypoint) && parts[1].equals("true")) {
             boolean added = XaeroWaypointBridge.addLocalWaypoint(
                decode(parts[2]),
                parts[3],
@@ -3757,11 +3985,14 @@ final class GuildScreen extends Screen {
       }
    }
 
-   private static void send(String action, String argument, int amount) {
-      send(action, argument, BigInteger.valueOf((long)amount));
+   private void send(String action, String argument, int amount) {
+      this.send(action, argument, BigInteger.valueOf((long)amount));
    }
 
-   private static void send(String action, String argument, BigInteger amount) {
+   private void send(String action, String argument, BigInteger amount) {
+      if (action != null && action.startsWith("VAULT_") && !"VAULT_CLOSE".equals(action)) {
+         this.vaultInteracted = true;
+      }
       ClientPlayNetworking.send(new GuildRequestPayload(action, argument, amount));
    }
 

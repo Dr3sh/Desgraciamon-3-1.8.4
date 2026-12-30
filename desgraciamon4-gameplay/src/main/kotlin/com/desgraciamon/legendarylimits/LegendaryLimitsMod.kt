@@ -27,10 +27,28 @@ import net.minecraft.commands.SharedSuggestionProvider
 import net.minecraft.commands.arguments.ResourceLocationArgument
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import java.util.UUID
 
 class LegendaryLimitsMod : ModInitializer {
+    private val pendingSyncs = linkedSetOf<UUID>()
+
+    private fun scheduleSync(playerUuid: UUID) {
+        pendingSyncs.add(playerUuid)
+    }
+
+    private fun flushPendingSyncs(server: MinecraftServer) {
+        if (pendingSyncs.isEmpty()) return
+        val toProcess = pendingSyncs.toList()
+        pendingSyncs.clear()
+        val data = LegendaryLimitsData.get(server)
+        for (uuid in toProcess) {
+            val player = server.playerList.getPlayer(uuid) ?: continue
+            data.syncPlayer(player)
+        }
+    }
+
     private val allSpeciesSuggestions = SuggestionProvider<CommandSourceStack> { _, builder ->
         SharedSuggestionProvider.suggestResource(
             PokemonSpecies.species.map { it.resourceIdentifier },
@@ -58,22 +76,37 @@ class LegendaryLimitsMod : ModInitializer {
         LegendaryLimitsConfig.load()
 
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
+            pendingSyncs.clear()
+            LegendaryLimitsConfig.invalidateCache()
             LegendaryLimitsData.get(server).resyncAllPlayers(server)
         }
 
+        ServerLifecycleEvents.SERVER_STOPPING.register { _ ->
+            pendingSyncs.clear()
+        }
+
+        ServerLifecycleEvents.END_DATA_PACK_RELOAD.register { _, _, _ ->
+            LegendaryLimitsConfig.invalidateCache()
+        }
+
         ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
-            LegendaryLimitsData.get(handler.player.server).syncPlayer(handler.player)
+            scheduleSync(handler.player.uuid)
         }
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
+            pendingSyncs.remove(handler.player.uuid)
             LegendaryLimitsData.get(handler.player.server).syncPlayer(handler.player)
         }
 
         ServerTickEvents.END_SERVER_TICK.register { server ->
-            if (server.tickCount % 200 != 0) return@register
-            val data = LegendaryLimitsData.get(server)
-            server.playerList.players.forEach { player ->
-                data.syncPlayer(player)
+            if (server.tickCount % 200 == 0) {
+                pendingSyncs.clear()
+                val data = LegendaryLimitsData.get(server)
+                server.playerList.players.forEach { player ->
+                    data.syncPlayer(player)
+                }
+            } else {
+                flushPendingSyncs(server)
             }
         }
 
@@ -146,14 +179,14 @@ class LegendaryLimitsMod : ModInitializer {
         val player = event.player
         val data = LegendaryLimitsData.get(player.server)
         data.syncPokemon(player.uuid, player.name.string, event.pokemon)
-        data.syncPlayer(player)
+        scheduleSync(player.uuid)
     }
 
     private fun onPokemonReleased(event: ReleasePokemonEvent.Post) {
         val player = event.player
         val data = LegendaryLimitsData.get(player.server)
         data.remove(event.pokemon.uuid)
-        data.syncPlayer(player)
+        scheduleSync(player.uuid)
     }
 
     private fun onEvolutionComplete(event: EvolutionCompleteEvent) {
@@ -164,7 +197,7 @@ class LegendaryLimitsMod : ModInitializer {
 
         if (owner != null) {
             data.syncPokemon(owner.uuid, owner.name.string, pokemon)
-            data.syncPlayer(owner)
+            scheduleSync(owner.uuid)
         } else {
             val ownerUuid = pokemon.getOwnerUUID() ?: return
             val existingName = server.profileCache?.get(ownerUuid)?.orElse(null)?.name
@@ -176,22 +209,20 @@ class LegendaryLimitsMod : ModInitializer {
     private fun onTradePost(event: TradeEvent.Post) {
         val p1 = event.tradeParticipant1.uuid.getPlayer() as? ServerPlayer
         val p2 = event.tradeParticipant2.uuid.getPlayer() as? ServerPlayer
-        val server = p1?.server ?: p2?.server ?: return
-        val data = LegendaryLimitsData.get(server)
-        if (p1 != null) data.syncPlayer(p1)
-        if (p2 != null) data.syncPlayer(p2)
+        if (p1 != null) scheduleSync(p1.uuid)
+        if (p2 != null) scheduleSync(p2.uuid)
     }
 
     private fun onPokemonGained(event: PokemonGainedEvent) {
         val pokemon = event.pokemon
-        val server = (pokemon.getOwnerPlayer() as? ServerPlayer)?.server
-            ?: com.cobblemon.mod.common.util.server()
+        val server = com.cobblemon.mod.common.util.server()
+            ?: (pokemon.getOwnerPlayer() as? ServerPlayer)?.server
             ?: return
         val data = LegendaryLimitsData.get(server)
         val player = server.playerList.getPlayer(event.playerId)
         if (player != null) {
             data.syncPokemon(player.uuid, player.name.string, pokemon)
-            data.syncPlayer(player)
+            scheduleSync(player.uuid)
         } else {
             val name = server.profileCache?.get(event.playerId)?.orElse(null)?.name
                 ?: event.playerId.toString().substring(0, 8)
@@ -205,9 +236,8 @@ class LegendaryLimitsMod : ModInitializer {
 
     private fun buildCommandTree(rootName: String) =
         Commands.literal(rootName)
-            .requires { it.hasPermission(2) }
             .then(
-                Commands.literal("status")
+                Commands.literal("estado")
                     .then(
                         Commands.argument("species", ResourceLocationArgument.id())
                             .suggests(limitedSpeciesSuggestions)
@@ -236,7 +266,7 @@ class LegendaryLimitsMod : ModInitializer {
                                 }
 
                                 val sb = StringBuilder()
-                                sb.append("§6=== Estado: §e${status.displayName} §7(${status.speciesId}) §6===\n")
+                                sb.append("§6=== Estado: §e${status.displayName} §6===\n")
                                 if (!status.tracked) {
                                     sb.append("§a✔ Sin límite activo\n")
                                 } else {
@@ -267,7 +297,7 @@ class LegendaryLimitsMod : ModInitializer {
                     )
             )
             .then(
-                Commands.literal("list")
+                Commands.literal("lista")
                     .executes { ctx ->
                         val server = ctx.source.server
                         val data = LegendaryLimitsData.get(server)
@@ -277,32 +307,34 @@ class LegendaryLimitsMod : ModInitializer {
                             return@executes 1
                         }
 
-                        val bySpecies = entries.groupBy { it.speciesId }.toSortedMap()
-                        val lines = bySpecies.entries.joinToString("\n") { (speciesId, list) ->
-                            val status = LegendaryLimitsService.getLimitStatus(server, speciesId)
-                            val owners = list.groupBy { it.ownerName }
-                                .entries
-                                .joinToString(", ") { (name, items) ->
-                                    val debugTag = if (items.any { it.isDebug }) "*" else ""
-                                    if (items.size > 1) "$name x${items.size}$debugTag" else "$name$debugTag"
-                                }
-                            val color = if (status.canCapture) "§a" else "§c"
-                            val limitText = if (status.tracked) "${status.currentCount}/${status.effectiveLimit}" else "${list.size}/∞"
-                            "§e• ${status.speciesId} $color($limitText) §7[$owners]"
-                        }
+                        val bySpecies = entries.groupBy { it.speciesId }
+                        val lines = bySpecies.entries
+                            .map { (speciesId, list) ->
+                                val status = LegendaryLimitsService.getLimitStatus(server, speciesId)
+                                val owners = list.groupBy { it.ownerName }
+                                    .entries
+                                    .joinToString(", ") { (name, items) ->
+                                        val debugTag = if (items.any { it.isDebug }) "*" else ""
+                                        "$name$debugTag"
+                                    }
+                                status.displayName to "§e• ${status.displayName} §7- §f$owners"
+                            }
+                            .sortedBy { it.first.lowercase() }
+                            .joinToString("\n") { it.second }
                         ctx.source.sendSuccess({
-                            Component.literal("§6Registros activos (${entries.size} total, ${bySpecies.size} especies):\n$lines")
+                            Component.literal("§6Legendarios registrados:\n$lines")
                         }, false)
                         1
                     }
             )
             .then(
-                Commands.literal("resync")
+                Commands.literal("resincronizar")
+                    .requires { it.hasPermission(2) }
                     .executes { ctx ->
                         val stats = LegendaryLimitsData.get(ctx.source.server).resyncAllPlayers(ctx.source.server)
                         ctx.source.sendSuccess({
                             Component.literal(
-                                "§aResync completado: ${stats.playersScanned} jugadores escaneados, " +
+                                "§aResincronización completada: ${stats.playersScanned} jugadores escaneados, " +
                                     "${stats.totalTracked} Pokémon registrados en ${stats.uniqueSpecies} especies."
                             )
                         }, true)
@@ -310,7 +342,8 @@ class LegendaryLimitsMod : ModInitializer {
                     }
             )
             .then(
-                Commands.literal("reload")
+                Commands.literal("recargar")
+                    .requires { it.hasPermission(2) }
                     .executes { ctx ->
                         LegendaryLimitsConfig.load()
                         val data = LegendaryLimitsData.get(ctx.source.server)
@@ -326,15 +359,16 @@ class LegendaryLimitsMod : ModInitializer {
                     }
             )
             .then(
-                Commands.literal("setlimit")
+                Commands.literal("limite")
+                    .requires { it.hasPermission(2) }
                     .then(
-                        Commands.argument("species", ResourceLocationArgument.id())
+                        Commands.argument("especie", ResourceLocationArgument.id())
                             .suggests(allSpeciesSuggestions)
                             .then(
-                                Commands.argument("limit", IntegerArgumentType.integer(-1))
+                                Commands.argument("cantidad", IntegerArgumentType.integer(-1))
                                     .executes { ctx ->
-                                        val speciesId = resolveArgSpeciesId(ResourceLocationArgument.getId(ctx, "species"))
-                                        val limit = IntegerArgumentType.getInteger(ctx, "limit")
+                                        val speciesId = resolveArgSpeciesId(ResourceLocationArgument.getId(ctx, "especie"))
+                                        val limit = IntegerArgumentType.getInteger(ctx, "cantidad")
                                         LegendaryLimitsConfig.current.speciesLimits[speciesId] = limit
                                         LegendaryLimitsConfig.save()
                                         val stats = LegendaryLimitsData.get(ctx.source.server).resyncAllPlayers(ctx.source.server)
@@ -350,41 +384,42 @@ class LegendaryLimitsMod : ModInitializer {
                     )
             )
             .then(
-                Commands.literal("debug")
+                Commands.literal("depurar")
+                    .requires { it.hasPermission(2) }
                     .then(
-                        Commands.literal("add")
+                        Commands.literal("agregar")
                             .then(
-                                Commands.argument("species", ResourceLocationArgument.id())
+                                Commands.argument("especie", ResourceLocationArgument.id())
                                     .suggests(allSpeciesSuggestions)
                                     .executes { ctx ->
-                                        executeDebugAdd(ctx.source, ResourceLocationArgument.getId(ctx, "species"), 1)
+                                        executeDebugAdd(ctx.source, ResourceLocationArgument.getId(ctx, "especie"), 1)
                                     }
                                     .then(
-                                        Commands.argument("count", IntegerArgumentType.integer(1, 50))
+                                        Commands.argument("cantidad", IntegerArgumentType.integer(1, 50))
                                             .executes { ctx ->
-                                                val count = IntegerArgumentType.getInteger(ctx, "count")
-                                                executeDebugAdd(ctx.source, ResourceLocationArgument.getId(ctx, "species"), count)
+                                                val count = IntegerArgumentType.getInteger(ctx, "cantidad")
+                                                executeDebugAdd(ctx.source, ResourceLocationArgument.getId(ctx, "especie"), count)
                                             }
                                     )
                             )
                     )
                     .then(
-                        Commands.literal("clear")
+                        Commands.literal("limpiar")
                             .then(
-                                Commands.literal("all")
+                                Commands.literal("todos")
                                     .executes { ctx ->
                                         val removed = LegendaryLimitsData.get(ctx.source.server).clearAll()
                                         ctx.source.sendSuccess({
-                                            Component.literal("§eSe eliminaron todos los registros ($removed). Usa /legendarios resync para reconstruir desde los jugadores.")
+                                            Component.literal("§eSe eliminaron todos los registros ($removed). Usa /legendarios resincronizar para reconstruir desde los jugadores.")
                                         }, true)
                                         1
                                     }
                             )
                             .then(
-                                Commands.argument("species", ResourceLocationArgument.id())
+                                Commands.argument("especie", ResourceLocationArgument.id())
                                     .suggests(limitedSpeciesSuggestions)
                                     .executes { ctx ->
-                                        val speciesId = resolveArgSpeciesId(ResourceLocationArgument.getId(ctx, "species"))
+                                        val speciesId = resolveArgSpeciesId(ResourceLocationArgument.getId(ctx, "especie"))
                                         val removed = LegendaryLimitsData.get(ctx.source.server).removeBySpecies(speciesId)
                                         ctx.source.sendSuccess({
                                             Component.literal("§eSe eliminaron $removed registros de §f$speciesId§e.")

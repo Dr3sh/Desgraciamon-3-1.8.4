@@ -23,12 +23,16 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class ServerVoiceEvents {
 
+    private static final long SECRET_REQUEST_COOLDOWN_MS = 1500L;
+
     private final Map<UUID, Integer> clientCompatibilities;
+    private final Map<UUID, Long> lastSecretRequestMs;
     private final PacketRateLimiter rateLimiter;
     private Server server;
 
     public ServerVoiceEvents() {
         clientCompatibilities = new ConcurrentHashMap<>();
+        lastSecretRequestMs = new ConcurrentHashMap<>();
         rateLimiter = new PacketRateLimiter(Voicechat.SERVER_CONFIG.tcpRateLimit.get());
         CommonCompatibilityManager.INSTANCE.onServerStarting(this::serverStarting);
         CommonCompatibilityManager.INSTANCE.onPlayerLoggedIn(this::playerLoggedIn);
@@ -48,7 +52,14 @@ public class ServerVoiceEvents {
                 Voicechat.LOGGER.warn("Connected client {} has incompatible voice chat version (server={}, client={})", player.getName().getString(), Voicechat.COMPATIBILITY_VERSION, packet.getCompatibilityVersion());
                 player.sendSystemMessage(getIncompatibleMessage(packet.getCompatibilityVersion()));
             } else {
-                initializePlayerConnection(player);
+                long now = System.currentTimeMillis();
+                Long prev = lastSecretRequestMs.get(player.getUUID());
+                if (prev != null && now - prev < SECRET_REQUEST_COOLDOWN_MS && server != null && server.hasSecret(player.getUUID())) {
+                    Voicechat.LOGGER.debug("Ignoring duplicate secret request from {} within cooldown", player.getName().getString());
+                    return;
+                }
+                lastSecretRequestMs.put(player.getUUID(), now);
+                initializePlayerConnection(player, true);
             }
         });
     }
@@ -93,12 +104,16 @@ public class ServerVoiceEvents {
     }
 
     public void initializePlayerConnection(ServerPlayer player) {
+        initializePlayerConnection(player, false);
+    }
+
+    public void initializePlayerConnection(ServerPlayer player, boolean force) {
         if (server == null) {
             return;
         }
         CommonCompatibilityManager.INSTANCE.emitPlayerCompatibilityCheckSucceeded(player);
 
-        Secret secret = server.generateNewSecret(player.getUUID());
+        Secret secret = force ? server.forceGenerateNewSecret(player.getUUID()) : server.generateNewSecret(player.getUUID());
         if (secret == null) {
             Voicechat.LOGGER.warn("Player already requested secret - ignoring");
             return;
@@ -151,6 +166,7 @@ public class ServerVoiceEvents {
 
     public void playerLoggedOut(ServerPlayer player) {
         clientCompatibilities.remove(player.getUUID());
+        lastSecretRequestMs.remove(player.getUUID());
         rateLimiter.onPlayerLoggedOut(player);
         if (server == null) {
             return;

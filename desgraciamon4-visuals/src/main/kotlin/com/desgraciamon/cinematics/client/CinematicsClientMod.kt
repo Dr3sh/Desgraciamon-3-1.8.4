@@ -37,6 +37,9 @@ class CinematicsClientMod : ClientModInitializer {
         }
 
         ClientTickEvents.END_CLIENT_TICK.register { client ->
+            if (CinematicClientEngine.isPreparing) {
+                CinematicClientEngine.tickPrepare(client)
+            }
             if (CinematicClientEngine.isCinematicActive()) {
                 val route = CinematicClientEngine.activeRoute
                 if (route != null && route.skippable && client.screen == null) {

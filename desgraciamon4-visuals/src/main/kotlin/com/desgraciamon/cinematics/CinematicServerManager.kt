@@ -2,10 +2,11 @@ package com.desgraciamon.cinematics
 
 import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
+import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos
 import net.minecraft.core.registries.Registries
 import net.minecraft.network.chat.Component
-import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket
 import net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket
 import net.minecraft.resources.ResourceKey
 import net.minecraft.resources.ResourceLocation
@@ -63,6 +64,7 @@ object CinematicServerManager {
     private var pausedElapsedMs: Long = 0L
     private var lastHeartbeatMs: Long = 0L
     private var lastLoopCycle: Int = 0
+    private var entityTrackingTickCounter: Int = 0
 
     private val activeParticipants = ConcurrentHashMap.newKeySet<UUID>()
     private val readyPlayers = ConcurrentHashMap.newKeySet<UUID>()
@@ -70,10 +72,76 @@ object CinematicServerManager {
     private val initialPlayerStates = ConcurrentHashMap<UUID, PlayerInitialState>()
     private val triggeredServerKeyframes = ConcurrentHashMap.newKeySet<Int>()
     private val forcedChunks = ConcurrentHashMap.newKeySet<Pair<ResourceKey<Level>, ChunkPos>>()
-    private val sentChunksByPlayer = ConcurrentHashMap<UUID, MutableSet<Long>>()
+    private val cameraPositions = ConcurrentHashMap<UUID, Vec3>()
+    private val cameraLevels = ConcurrentHashMap<UUID, ResourceKey<Level>>()
+    private val lastCameraSections = ConcurrentHashMap<UUID, SectionPos>()
+    private val teleportingInternally = ConcurrentHashMap.newKeySet<UUID>()
 
     fun isPlayerFrozen(uuid: UUID): Boolean = frozenPlayers.contains(uuid)
     fun isParticipant(uuid: UUID): Boolean = activeParticipants.contains(uuid)
+    fun isTeleportingInternally(uuid: UUID): Boolean = teleportingInternally.contains(uuid)
+
+    fun getCameraPosOrPlayer(player: ServerPlayer): Vec3 {
+        val camPos = cameraPositions[player.uuid] ?: return player.position()
+        val camDim = cameraLevels[player.uuid] ?: return player.position()
+        return if (player.level().dimension() == camDim) camPos else player.position()
+    }
+
+    fun getCameraChunkPosOrPlayer(player: ServerPlayer): ChunkPos {
+        val camPos = cameraPositions[player.uuid] ?: return player.chunkPosition()
+        val camDim = cameraLevels[player.uuid] ?: return player.chunkPosition()
+        return if (player.level().dimension() == camDim) {
+            ChunkPos(BlockPos.containing(camPos))
+        } else {
+            player.chunkPosition()
+        }
+    }
+
+    fun getCameraSectionPosOrPlayer(player: ServerPlayer): SectionPos {
+        val camPos = cameraPositions[player.uuid] ?: return SectionPos.of(player)
+        val camDim = cameraLevels[player.uuid] ?: return SectionPos.of(player)
+        return if (player.level().dimension() == camDim) {
+            SectionPos.of(BlockPos.containing(camPos))
+        } else {
+            SectionPos.of(player)
+        }
+    }
+
+    private fun safeTeleport(
+        player: ServerPlayer,
+        targetLevel: ServerLevel,
+        x: Double,
+        y: Double,
+        z: Double,
+        yaw: Float,
+        pitch: Float
+    ) {
+        teleportingInternally.add(player.uuid)
+        try {
+            if (player.isPassenger) {
+                player.stopRiding()
+            }
+            player.teleportTo(targetLevel, x, y, z, yaw, pitch)
+        } finally {
+            teleportingInternally.remove(player.uuid)
+        }
+    }
+
+    private fun updatePlayerCameraTracking(
+        player: ServerPlayer,
+        targetLevel: ServerLevel,
+        pos: Vec3,
+        force: Boolean
+    ) {
+        cameraPositions[player.uuid] = pos
+        cameraLevels[player.uuid] = targetLevel.dimension()
+        val newSec = SectionPos.of(BlockPos.containing(pos))
+        val prevSec = lastCameraSections[player.uuid]
+        if (force || prevSec == null || prevSec.asLong() != newSec.asLong()) {
+            lastCameraSections[player.uuid] = newSec
+            targetLevel.chunkSource.chunkMap.move(player)
+        }
+    }
 
     private fun restoreFile(server: MinecraftServer): File {
         val dataDir = server.getWorldPath(LevelResource.ROOT).resolve("data").toFile()
@@ -164,10 +232,13 @@ object CinematicServerManager {
         pausedElapsedMs = 0L
         lastHeartbeatMs = 0L
         lastLoopCycle = 0
+        entityTrackingTickCounter = 0
         triggeredServerKeyframes.clear()
         readyPlayers.clear()
         activeParticipants.clear()
-        sentChunksByPlayer.clear()
+        cameraPositions.clear()
+        cameraLevels.clear()
+        lastCameraSections.clear()
 
         val participants = if (targetPlayer != null) listOf(targetPlayer) else server.playerList.players.toList()
         if (participants.isEmpty()) {
@@ -179,7 +250,7 @@ object CinematicServerManager {
         val requiredAnims = route.collectRequiredAnimations()
 
         val startPos = route.evaluatePosition(0.0)
-        val startCp = ChunkPos(BlockPos(startPos.x.toInt(), startPos.y.toInt(), startPos.z.toInt()))
+        val startCp = ChunkPos(BlockPos.containing(startPos))
         forceChunkRadius(targetLevel, startCp, 2)
 
         for (player in participants) {
@@ -195,10 +266,16 @@ object CinematicServerManager {
                 frozenPlayers.add(player.uuid)
             }
             if (player.level() != targetLevel) {
-                player.teleportTo(targetLevel, startPos.x, startPos.y, startPos.z, player.yRot, player.xRot)
+                safeTeleport(player, targetLevel, startPos.x, startPos.y, startPos.z, player.yRot, player.xRot)
             }
-            sendChunksAround(player, targetLevel, startCp, 4)
+            updatePlayerCameraTracking(player, targetLevel, startPos, force = true)
             CinematicPackets.prepare(player, route.name, routeJson, requiredAnims)
+        }
+        if (requiredAnims.isNotEmpty()) {
+            @Suppress("UNCHECKED_CAST")
+            val prewarmHook = FabricLoader.getInstance().objectShare.get("desgraciamon:prewarm_animations_for_players")
+                as? java.util.function.Consumer<Array<Any>>
+            prewarmHook?.accept(arrayOf(server, participants, requiredAnims))
         }
         saveRestoreStatesToDisk(server)
 
@@ -224,7 +301,7 @@ object CinematicServerManager {
         if (!isPreparing) return
         isPreparing = false
         val now = System.currentTimeMillis()
-        startTimestampMs = now + 200L
+        startTimestampMs = now + 300L
         lastHeartbeatMs = now
         val routeJson = CinematicRouteStorage.toJson(route)
 
@@ -296,12 +373,17 @@ object CinematicServerManager {
         activeParticipants.remove(player.uuid)
         frozenPlayers.remove(player.uuid)
         readyPlayers.remove(player.uuid)
-        sentChunksByPlayer.remove(player.uuid)
+        cameraPositions.remove(player.uuid)
+        cameraLevels.remove(player.uuid)
+        lastCameraSections.remove(player.uuid)
+        (player.level() as? ServerLevel)?.chunkSource?.chunkMap?.move(player)
+
         val state = initialPlayerStates.remove(player.uuid)
         if (state != null) {
             val targetLevel = server.getLevel(state.levelKey) ?: server.overworld()
             if (player.level() != targetLevel || player.position().distanceToSqr(state.pos) > 0.25) {
-                player.teleportTo(targetLevel, state.pos.x, state.pos.y, state.pos.z, state.yaw, state.pitch)
+                safeTeleport(player, targetLevel, state.pos.x, state.pos.y, state.pos.z, state.yaw, state.pitch)
+                targetLevel.chunkSource.chunkMap.move(player)
             }
             player.isInvisible = state.wasInvisible
             player.isSilent = false
@@ -320,13 +402,26 @@ object CinematicServerManager {
         isPreparing = false
         isPaused = false
         pausedElapsedMs = 0L
+        entityTrackingTickCounter = 0
         triggeredServerKeyframes.clear()
         readyPlayers.clear()
 
+        val onlineParticipants = mutableListOf<ServerPlayer>()
         for (uuid in activeParticipants.toList()) {
             val player = server.playerList.getPlayer(uuid) ?: continue
+            onlineParticipants.add(player)
+            cameraPositions.remove(uuid)
+            cameraLevels.remove(uuid)
+            lastCameraSections.remove(uuid)
+            (player.level() as? ServerLevel)?.chunkSource?.chunkMap?.move(player)
+
             val state = initialPlayerStates[uuid]
             if (state != null) {
+                val targetLevel = server.getLevel(state.levelKey) ?: server.overworld()
+                if (player.level() != targetLevel || player.position().distanceToSqr(state.pos) > 0.25) {
+                    safeTeleport(player, targetLevel, state.pos.x, state.pos.y, state.pos.z, state.yaw, state.pitch)
+                    targetLevel.chunkSource.chunkMap.move(player)
+                }
                 player.isInvisible = state.wasInvisible
                 player.isSilent = false
             }
@@ -335,10 +430,18 @@ object CinematicServerManager {
             CinematicPackets.stop(player, reason)
         }
 
+        @Suppress("UNCHECKED_CAST")
+        val cancelAnimsHook = FabricLoader.getInstance().objectShare.get("desgraciamon:cancel_animations_for_players") as? java.util.function.Consumer<List<ServerPlayer>>
+        if (onlineParticipants.isNotEmpty()) {
+            cancelAnimsHook?.accept(onlineParticipants)
+        }
+
         activeParticipants.clear()
         frozenPlayers.clear()
         initialPlayerStates.clear()
-        sentChunksByPlayer.clear()
+        cameraPositions.clear()
+        cameraLevels.clear()
+        lastCameraSections.clear()
         clearRestoreFile(server)
         clearForcedChunks(server)
 
@@ -353,9 +456,18 @@ object CinematicServerManager {
     fun onServerTick(server: MinecraftServer) {
         val route = activeRoute ?: return
         val now = System.currentTimeMillis()
+        val targetLevel = resolveRouteLevel(server, route)
 
         if (isPreparing) {
-            if (now - prepareStartMs >= 2500L) {
+            val startPos = route.evaluatePosition(0.0)
+            for (uuid in activeParticipants) {
+                val player = server.playerList.getPlayer(uuid) ?: continue
+                if (player.level() == targetLevel) {
+                    updatePlayerCameraTracking(player, targetLevel, startPos, force = false)
+                }
+            }
+            val prepareTimeoutMs = if (route.collectRequiredAnimations().isNotEmpty()) 12_000L else 3_500L
+            if (now - prepareStartMs >= prepareTimeoutMs) {
                 beginSynchronizedPlayback(server, route)
             }
             return
@@ -387,18 +499,52 @@ object CinematicServerManager {
             elapsedSec
         }
 
-        if (!isPaused) {
+        if (!isPaused && now >= startTimestampMs) {
             var accumulated = 0.0
             for ((idx, kf) in route.keyframes.withIndex()) {
                 if (cycleSec >= accumulated && !triggeredServerKeyframes.contains(idx)) {
                     triggeredServerKeyframes.add(idx)
                     kf.animationTrigger?.trim()?.takeIf { it.isNotEmpty() }?.let { animName ->
-                        for (uuid in activeParticipants) {
-                            val player = server.playerList.getPlayer(uuid) ?: continue
-                            server.commands.performPrefixedCommand(
-                                server.createCommandSourceStack(),
-                                "animacion play $animName ${player.scoreboardName}"
-                            )
+                        val onlineTargets = activeParticipants.mapNotNull { server.playerList.getPlayer(it) }
+                        if (onlineTargets.isNotEmpty()) {
+                            val cycleStartMs = if (route.loop && totalSec > 0.0) {
+                                startTimestampMs + (lastLoopCycle.toLong() * (totalSec * 1000.0).toLong())
+                            } else {
+                                startTimestampMs
+                            }
+                            val kfStartServerMs = cycleStartMs + (accumulated * 1000.0).toLong()
+                            val syncKey = "${route.name}:$lastLoopCycle:$idx:$animName"
+                            @Suppress("UNCHECKED_CAST")
+                            val syncHook = FabricLoader.getInstance().objectShare.get("desgraciamon:play_animation_sync")
+                                as? java.util.function.Consumer<Array<Any>>
+                            if (syncHook != null) {
+                                syncHook.accept(arrayOf(server, onlineTargets, animName, "rellenar", kfStartServerMs, now, syncKey))
+                            } else {
+                                for (player in onlineTargets) {
+                                    server.commands.performPrefixedCommand(
+                                        server.createCommandSourceStack(),
+                                        "animacion reproducir $animName ${player.scoreboardName}"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    kf.commandTrigger?.trim()?.takeIf { it.isNotEmpty() }?.let { rawCommands ->
+                        val adminSource = server.createCommandSourceStack()
+                            .withPermission(4)
+                            .withSuppressedOutput()
+                            .withLevel(targetLevel)
+                            .withPosition(kf.position())
+                        rawCommands.split(";;").forEach { single ->
+                            val cmd = single.trim().removePrefix("/")
+                            if (cmd.isNotEmpty()) {
+                                runCatching {
+                                    server.commands.performPrefixedCommand(adminSource, cmd)
+                                }.onFailure { err ->
+                                    CinematicsMod.logger.error("Error ejecutando comando de keyframe #${idx + 1} ('$cmd') en ruta '${route.name}'", err)
+                                }
+                            }
                         }
                     }
                 }
@@ -406,32 +552,18 @@ object CinematicServerManager {
             }
         }
 
-        // Mantener chunks cargados y enviados a los participantes alrededor de camPos
-        val targetLevel = resolveRouteLevel(server, route)
-        val camPos = route.evaluatePosition(elapsedSec)
-        val camCp = ChunkPos(BlockPos(camPos.x.toInt(), camPos.y.toInt(), camPos.z.toInt()))
+        // Mantener chunks cargados y sincronizados al View Distance del jugador alrededor de camPos
+        val camPos = route.evaluatePosition(cycleSec)
+        val camCp = ChunkPos(BlockPos.containing(camPos))
         forceChunkRadius(targetLevel, camCp, 2)
+
+        entityTrackingTickCounter++
+        val refreshEntities = (entityTrackingTickCounter % 10 == 0)
 
         for (uuid in activeParticipants) {
             val player = server.playerList.getPlayer(uuid) ?: continue
             if (player.level() != targetLevel) continue
-            sendChunksAround(player, targetLevel, camCp, 4)
-        }
-    }
-
-    private fun sendChunksAround(player: ServerPlayer, level: ServerLevel, center: ChunkPos, radius: Int) {
-        val sent = sentChunksByPlayer.computeIfAbsent(player.uuid) { ConcurrentHashMap.newKeySet() }
-        player.connection.send(ClientboundSetChunkCacheCenterPacket(center.x, center.z))
-        for (dx in -radius..radius) {
-            for (dz in -radius..radius) {
-                val cx = center.x + dx
-                val cz = center.z + dz
-                val key = ChunkPos.asLong(cx, cz)
-                if (sent.add(key)) {
-                    val chunk = level.getChunk(cx, cz)
-                    player.connection.send(ClientboundLevelChunkWithLightPacket(chunk, level.lightEngine, null, null))
-                }
-            }
+            updatePlayerCameraTracking(player, targetLevel, camPos, force = refreshEntities)
         }
     }
 

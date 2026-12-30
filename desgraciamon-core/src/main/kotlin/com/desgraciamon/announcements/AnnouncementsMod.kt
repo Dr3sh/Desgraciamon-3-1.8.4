@@ -46,7 +46,7 @@ class AnnouncementsMod : ModInitializer {
             "reward.money_mod_missing" to "Esta misión requiere CobbleDollars, pero el mod no está instalado. El reclamo sigue disponible.",
             "reward.money_failed" to "No se pudo entregar el dinero de la misión. El reclamo sigue disponible.",
             "chat.announcement.header" to "<color=#FF5555>[Anuncio]</color> {title}",
-            "hud.dismiss_hint" to "<color=#A8B2AD>[Presiona {key}] para ocultar aviso</color>"
+            "hud.dismiss_hint" to "<color=#8B949E>Presiona '{key}' para ocultar aviso</color>"
         ))
         PayloadTypeRegistry.playS2C().register(BulletinSyncPayload.TYPE, BulletinSyncPayload.CODEC)
         PayloadTypeRegistry.playS2C().register(OpenAdminScreenPayload.TYPE, OpenAdminScreenPayload.CODEC)
@@ -139,6 +139,7 @@ class AnnouncementsMod : ModInitializer {
                         com.desgraciamon.economy.TextCatalog.reload()
                         com.desgraciamon.economy.CobbleDollarsBankSync.syncPrices()
                         com.desgraciamon.serverassets.ServerAssetsManager.reloadAndSync(ctx.source.server)
+                        com.desgraciamon.afk.AfkManager.loadConfig()
                         ctx.source.sendSuccess({ Component.literal("§a[Admin] Todas las configuraciones del nucleo fueron recargadas y sincronizadas.") }, true)
                         1
                     })
@@ -152,14 +153,31 @@ class AnnouncementsMod : ModInitializer {
 
         ServerLifecycleEvents.SERVER_STARTED.register(BulletinStore::start)
         ServerLifecycleEvents.SERVER_STOPPING.register { BulletinStore.stop() }
-        ServerTickEvents.END_SERVER_TICK.register { BulletinStore.tick() }
+        ServerTickEvents.END_SERVER_TICK.register { server ->
+            BulletinStore.tick()
+            if (pendingRctJoinReads.isNotEmpty()) {
+                val iter = pendingRctJoinReads.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    val left = entry.value - 1
+                    if (left <= 0) {
+                        iter.remove()
+                        server.playerList.getPlayer(entry.key)?.let { p ->
+                            lastDefeatedRctTrainers[p.uuid] = RctProgressBridge.readFor(p).defeatedTrainerIds
+                        }
+                    } else {
+                        entry.setValue(left)
+                    }
+                }
+            }
+        }
         ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
             val current = ContainerItemScanner.countItems(handler.player)
             lastInventories[handler.player.uuid] = current
             if (CobbleDollarsBridge.isAvailable()) {
                 lastBalances[handler.player.uuid] = CobbleDollarsBridge.getBalance(handler.player).toLong()
             }
-            lastDefeatedRctTrainers[handler.player.uuid] = RctProgressBridge.readFor(handler.player).defeatedTrainerIds
+            pendingRctJoinReads[handler.player.uuid] = 10
             BulletinStore.sync(handler.player, isJoinSync = true)
             BulletinStore.reconcilePlayerItems(handler.player, current)
         }
@@ -167,6 +185,7 @@ class AnnouncementsMod : ModInitializer {
             lastInventories.remove(handler.player.uuid)
             lastBalances.remove(handler.player.uuid)
             lastDefeatedRctTrainers.remove(handler.player.uuid)
+            pendingRctJoinReads.remove(handler.player.uuid)
         }
         ServerPlayNetworking.registerGlobalReceiver(BulletinActionPayload.TYPE) { payload, context ->
             context.server().execute { BulletinStore.action(context.player(), payload.action, payload.id) }
@@ -321,6 +340,7 @@ class AnnouncementsMod : ModInitializer {
     private val lastInventories = mutableMapOf<java.util.UUID, Map<String, Int>>()
     private val lastBalances = mutableMapOf<java.util.UUID, Long>()
     private val lastDefeatedRctTrainers = mutableMapOf<java.util.UUID, Set<String>>()
+    private val pendingRctJoinReads = java.util.concurrent.ConcurrentHashMap<java.util.UUID, Int>()
     private var inventoryPoll = 0
 
     private fun updateItemProgress(player: ServerPlayer) {

@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "fr.lordfinn.crazyphone.mixin",
+  "compatibilityLevel": "${mixin_compatibility_level}",
+  "mixins": [
+    ${crazyphone_fabric_common_mixins}
+  ],
+  "client": [
+    ${crazyphone_fabric_client_mixins}
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

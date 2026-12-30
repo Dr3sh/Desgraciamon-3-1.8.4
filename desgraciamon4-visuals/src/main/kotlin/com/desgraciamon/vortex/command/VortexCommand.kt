@@ -45,49 +45,6 @@ object VortexCommand {
             return 1
         }
 
-        fun buildEffectStartNode(forcedEffect: String?) = Commands.literal("iniciar")
-            .executes { ctx ->
-                executeStart(ctx, forcedEffect ?: "startrails", noFly = false)
-            }
-            .then(
-                if (forcedEffect != null) {
-                    Commands.argument("mode", StringArgumentType.word())
-                        .suggests { _, b -> b.suggest("nofly").suggest("normal").buildFuture() }
-                        .executes { ctx ->
-                            val arg = StringArgumentType.getString(ctx, "mode").lowercase()
-                            val noFly = arg == "nofly" || arg == "true"
-                            executeStart(ctx, forcedEffect, noFly = noFly)
-                        }
-                } else {
-                    Commands.argument("effect", StringArgumentType.word())
-                        .suggests { _, b ->
-                            b.suggest("vortex")
-                                .suggest("goosebumps")
-                                .suggest("travis")
-                                .suggest("star")
-                                .buildFuture()
-                        }
-                        .executes { ctx ->
-                            val effectArg = StringArgumentType.getString(ctx, "effect")
-                            if (effectArg.lowercase() in listOf("nofly", "normal")) {
-                                executeStart(ctx, "startrails", noFly = effectArg.lowercase() == "nofly")
-                            } else {
-                                executeStart(ctx, effectArg, noFly = false)
-                            }
-                        }
-                        .then(
-                            Commands.argument("mode", StringArgumentType.word())
-                                .suggests { _, b -> b.suggest("nofly").suggest("normal").buildFuture() }
-                                .executes { ctx ->
-                                    val effectArg = StringArgumentType.getString(ctx, "effect")
-                                    val modeArg = StringArgumentType.getString(ctx, "mode").lowercase()
-                                    val noFly = modeArg == "nofly" || modeArg == "true"
-                                    executeStart(ctx, effectArg, noFly = noFly)
-                                }
-                        )
-                }
-            )
-
         fun executeStop(ctx: com.mojang.brigadier.context.CommandContext<CommandSourceStack>, force: Boolean): Int {
             if (!VortexManager.isVortexActive) {
                 ctx.source.sendFailure(Component.literal("No hay ningún evento activo en este momento."))
@@ -95,7 +52,7 @@ object VortexCommand {
             }
             val effect = VortexManager.currentEffectType
             val display = getEffectDisplay(effect)
-            val msgSuffix = if (force) " inmediatamente (forcestop)" else ""
+            val msgSuffix = if (force) " inmediatamente" else ""
             VortexManager.stopVortex(
                 ctx.source.server,
                 Component.literal("§7El evento §e$display §7ha sido detenido$msgSuffix por un administrador."),
@@ -111,17 +68,9 @@ object VortexCommand {
         fun buildStopNode() = Commands.literal("detener")
             .executes { ctx -> executeStop(ctx, force = false) }
             .then(
-                Commands.argument("option", StringArgumentType.word())
-                    .suggests { _, b -> b.suggest("forcestop").suggest("force").suggest("normal").buildFuture() }
-                    .executes { ctx ->
-                        val opt = StringArgumentType.getString(ctx, "option").lowercase()
-                        val force = opt in listOf("forcestop", "force", "instant", "inmediato", "true")
-                        executeStop(ctx, force = force)
-                    }
+                Commands.literal("inmediato")
+                    .executes { ctx -> executeStop(ctx, force = true) }
             )
-
-        fun buildForceStopNode() = Commands.literal("forzardetener")
-            .executes { ctx -> executeStop(ctx, force = true) }
 
         fun buildReloadNode() = Commands.literal("recargar")
             .executes { ctx ->
@@ -140,7 +89,6 @@ object VortexCommand {
         val cieloNode = Commands.literal("cielo")
             .requires { it.hasPermission(2) }
             .then(buildStopNode())
-            .then(buildForceStopNode())
             .then(buildReloadNode())
             .then(
                 Commands.argument("efecto", StringArgumentType.word())

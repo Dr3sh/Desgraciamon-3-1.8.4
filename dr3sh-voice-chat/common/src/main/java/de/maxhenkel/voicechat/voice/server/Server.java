@@ -235,6 +235,17 @@ public class Server extends Thread {
         return getSecret(playerUUID);
     }
 
+    public Secret forceGenerateNewSecret(UUID playerUUID) {
+        ClientConnection existing = connections.remove(playerUUID);
+        unCheckedConnections.remove(playerUUID);
+        secrets.remove(playerUUID);
+        if (existing != null) {
+            CommonCompatibilityManager.INSTANCE.emitServerVoiceChatDisconnectedEvent(playerUUID);
+            PluginManager.instance().onPlayerDisconnected(playerUUID);
+        }
+        return getSecret(playerUUID);
+    }
+
     public boolean hasSecret(UUID playerUUID) {
         return secrets.containsKey(playerUUID);
     }

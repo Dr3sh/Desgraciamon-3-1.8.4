@@ -25,6 +25,7 @@ public final class DesgraciamonGuilds implements ModInitializer {
    public static final String MOD_ID = "desgraciamon_guilds";
    private static GuildStorage storage;
    private static GuildPCManager pcManager;
+   private static GuildBackupManager backupManager;
    private static int syncTicks;
    private static final Set<String> ULTRA_BEASTS = Set.of(
       "nihilego", "buzzwole", "pheromosa", "xurkitree", "celesteela", "kartana", "guzzlord", "poipole", "naganadel", "stakataka", "blacephalon"
@@ -266,14 +267,19 @@ public final class DesgraciamonGuilds implements ModInitializer {
       ServerLifecycleEvents.SERVER_STARTED.register((ServerStarted)server -> {
          storage = new GuildStorage(server);
          pcManager = new GuildPCManager(server, storage);
+         backupManager = new GuildBackupManager(server, storage, pcManager);
       });
       ServerTickEvents.END_SERVER_TICK.register((EndTick)server -> {
          if (pcManager != null) {
             pcManager.tick();
          }
+         if (backupManager != null) {
+            backupManager.tick();
+         }
 
          GuildSynergyManager.tick(server);
          RadicalTrainerBattleManager.tick(server);
+         GuildNetwork.tickVaultNotifications(server, false);
          if (++syncTicks >= 40) {
             GuildNetwork.syncAll(server);
             syncTicks = 0;
@@ -285,6 +291,7 @@ public final class DesgraciamonGuilds implements ModInitializer {
          }
       });
       ServerPlayConnectionEvents.DISCONNECT.register((Disconnect)(handler, server) -> {
+         GuildNetwork.flushVaultNotificationsForPlayer(server, handler.player.getUUID());
          if (storage != null) {
             String guildId = storage.index().playerGuilds.get(handler.player.getUUID().toString());
             GuildStorage.Guild guild = guildId == null ? null : storage.getGuild(guildId);
@@ -296,6 +303,7 @@ public final class DesgraciamonGuilds implements ModInitializer {
          }
       });
       ServerLifecycleEvents.SERVER_STOPPING.register((ServerStopping)server -> {
+         GuildNetwork.tickVaultNotifications(server, true);
          if (storage != null) {
             if (pcManager != null) {
                pcManager.saveAll();
@@ -304,6 +312,7 @@ public final class DesgraciamonGuilds implements ModInitializer {
             storage.save();
             storage = null;
             pcManager = null;
+            backupManager = null;
          }
       });
    }

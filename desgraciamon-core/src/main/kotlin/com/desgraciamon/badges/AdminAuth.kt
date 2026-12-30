@@ -42,13 +42,19 @@ object AdminAuth {
     }
 
     @JvmStatic
-    fun isAdminModeActive(player: ServerPlayer?): Boolean {
-        if (player == null) return false
-        if (!hasAdminBadge(player.uuid)) {
-            adminModeEnabled.remove(player.uuid)
+    fun isAdminModeActive(uuid: UUID?): Boolean {
+        if (uuid == null) return false
+        if (!hasAdminBadge(uuid)) {
+            adminModeEnabled.remove(uuid)
             return false
         }
-        return adminModeEnabled.contains(player.uuid)
+        return adminModeEnabled.contains(uuid)
+    }
+
+    @JvmStatic
+    fun isAdminModeActive(player: ServerPlayer?): Boolean {
+        if (player == null) return false
+        return isAdminModeActive(player.uuid)
     }
 
     @JvmStatic

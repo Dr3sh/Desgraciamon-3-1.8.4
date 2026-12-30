@@ -546,6 +546,5 @@ object ArenaLightsManager {
             )
         }
         registerCmd("arenaluces")
-        registerCmd("lucesarena")
     }
 }

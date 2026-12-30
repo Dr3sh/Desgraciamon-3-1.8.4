@@ -146,6 +146,13 @@ object BadgeData {
     fun hasAnyAdmin(): Boolean =
         players.values.any { it.unlocked.contains(AdminAuth.ADMIN_BADGE_ID) }
 
+    fun holdersOf(badgeId: String): List<UUID> {
+        val clean = badgeId.lowercase()
+        return players.entries.filter { it.value.unlocked.contains(clean) }.map { it.key }
+    }
+
+    fun allTrackedUuids(): Set<UUID> = LinkedHashSet(players.keys)
+
     fun unlockedBadges(uuid: UUID): List<String> =
         player(uuid).unlocked.filter { TextCatalog.badgeExists(it) }
 

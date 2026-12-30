@@ -38,6 +38,12 @@ public final class GuildTextCatalog {
       DEFAULTS.put("guild.kicked", "<color=#FF5555>[Gremio] Has sido expulsado del gremio {guild}.</color>");
       DEFAULTS.put("guild.pc.min_party", "<color=#FF5555>[Gremio] ¡Debes tener al menos 1 Pokémon en tu equipo!</color>");
       DEFAULTS.put("guild.pc.no_legendary", "<color=#FF5555>[Gremio] No puedes almacenar Pokémon Legendarios ni Míticos en el PC compartido.</color>");
+      DEFAULTS.put(
+         "synergy.battle_bonus",
+         "<color=#FFAA00>[Sinergia de Gremio]</color> <color=#55FF55>¡Victoria ({target})!</color> <color=#FFFF55>+${base}</color> <color=#FFAA00>(+<color=#55FF55>{percent}%</color> gremio: <color=#FFFF55>+${bonus}</color>)</color> <color=#55FF55>Total:</color> <color=#FFFF55>+${total} CobbleDollars</color>"
+      );
+      DEFAULTS.put("synergy.target.npc", "Entrenador NPC");
+      DEFAULTS.put("synergy.target.wild", "Combate Salvaje");
       texts.putAll(DEFAULTS);
    }
 
@@ -76,6 +82,10 @@ public final class GuildTextCatalog {
       }
       String template = texts.getOrDefault(key, DEFAULTS.getOrDefault(key, key));
       return parseRich(template, map);
+   }
+
+   public static String string(String key, Object... pairs) {
+      return component(key, pairs).getString();
    }
 
    private static MutableComponent parseRich(String template, Map<String, Object> replacements) {

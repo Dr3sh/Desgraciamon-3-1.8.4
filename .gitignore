@@ -40,3 +40,9 @@ guilds-mojmap-src/
 # Root promotional / Discord images
 /*.webp
 /discord_bot_avatar.png
+
+# Unrelated loose media files in root
+/gunko-gorro-navidad.png
+/one-piece-1167-gorro-navidad.mp4
+/ssstik.io_1797717812931.mp3
+

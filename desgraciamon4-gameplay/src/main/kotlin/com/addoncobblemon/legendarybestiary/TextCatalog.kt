@@ -14,7 +14,8 @@ object TextCatalog {
 
     private val legacyValuesToUpgrade = setOf(
         "En libertad", "Arrastra para rotar • Clic para rugir", "ESPÍRITU EN LIBERTAD", "EN ESTADO SALVAJE", "Estado: Libre en los confines del mundo", "Estado: Libre en el mundo salvaje", "¡Aún ningún entrenador ha logrado registrar su captura!", "¡Busca su rastro por su bioma característico!",
-        "Abrir Códice Ancestral", "Códice Ancestral", "CÓDICE ANCESTRAL", "Ver pokedex de legendarios", "Pokedex de Legendarios"
+        "Abrir Códice Ancestral", "Códice Ancestral", "CÓDICE ANCESTRAL", "Ver pokedex de legendarios", "Pokedex de Legendarios",
+        "Bestiario legendario y singular", "GUÍA DE LEGENDARIOS"
     )
 
     fun load(defaultTexts: Map<String, String>) {

@@ -121,11 +121,16 @@ object ScreenEffectsClientEngine {
                screen is net.minecraft.client.gui.screens.PauseScreen
     }
 
-    private fun renderAnimationsLayerOne(isOnTop: Boolean) {
+    private val renderAnimationsMethod: java.lang.reflect.Method? by lazy {
         runCatching {
             val clazz = Class.forName("com.desgraciamon.screenanimations.ScreenAnimationsClient")
-            val method = clazz.getMethod("renderTopLayerFromVisuals", Boolean::class.javaPrimitiveType)
-            method.invoke(null, isOnTop)
+            clazz.getMethod("renderTopLayerFromVisuals", Boolean::class.javaPrimitiveType)
+        }.getOrNull()
+    }
+
+    private fun renderAnimationsLayerOne(isOnTop: Boolean) {
+        runCatching {
+            renderAnimationsMethod?.invoke(null, isOnTop)
         }
     }
 
@@ -242,7 +247,7 @@ object ScreenEffectsClientEngine {
         val duration = CinematicClientEngine.fadeDurationSec
         if (duration <= 0f) return
 
-        val currentElapsed = if (CinematicClientEngine.activeRoute != null) {
+        val currentElapsed = if (CinematicClientEngine.activeRoute != null && !CinematicClientEngine.fadeUsesEpochClock) {
             CinematicClientEngine.currentElapsedSec()
         } else {
             System.currentTimeMillis() / 1000.0

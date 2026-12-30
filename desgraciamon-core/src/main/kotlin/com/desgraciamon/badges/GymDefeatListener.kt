@@ -126,6 +126,7 @@ object GymDefeatListener {
         if (gymDef != null) {
             runCatching {
                 com.desgraciamon.announcements.BulletinStore.progressBadge(player, gymDef.id)
+                com.desgraciamon.events.TimedEventManager.onBadgeObtained(player, gymDef.id)
             }
         }
         syncLiveRctMilestones(player, notify = true)

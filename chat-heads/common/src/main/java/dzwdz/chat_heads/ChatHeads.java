@@ -119,6 +119,7 @@ public class ChatHeads {
     public static boolean forceBeforeLine;
     private static final Map<String, BooleanSupplier> beforeNameIncompatibility = Map.of(
             "caxton", () -> true,
+            "emojiful", () -> true,
             "modernui", () -> {
                 try {
                     Class<?> modernUi;

@@ -2,18 +2,19 @@ package com.desgraciamon.discordbridge
 
 import net.dv8tion.jda.api.EmbedBuilder
 import net.dv8tion.jda.api.Permission
+import net.dv8tion.jda.api.components.actionrow.ActionRow
+import net.dv8tion.jda.api.components.buttons.Button
+import net.dv8tion.jda.api.components.label.Label
+import net.dv8tion.jda.api.components.selections.StringSelectMenu
+import net.dv8tion.jda.api.components.textinput.TextInput
+import net.dv8tion.jda.api.components.textinput.TextInputStyle
 import net.dv8tion.jda.api.entities.Member
 import net.dv8tion.jda.api.entities.MessageEmbed
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent
 import net.dv8tion.jda.api.events.interaction.component.StringSelectInteractionEvent
-import net.dv8tion.jda.api.interactions.components.ActionRow
-import net.dv8tion.jda.api.interactions.components.buttons.Button
-import net.dv8tion.jda.api.interactions.components.selections.StringSelectMenu
-import net.dv8tion.jda.api.interactions.components.text.TextInput
-import net.dv8tion.jda.api.interactions.components.text.TextInputStyle
-import net.dv8tion.jda.api.interactions.modals.Modal
+import net.dv8tion.jda.api.modals.Modal
 import java.awt.Color
 import java.time.LocalDate
 import java.time.YearMonth
@@ -324,72 +325,83 @@ object HitosDiscordUi {
             }
             "day_modal" -> {
                 val current = HitosDiscordHelper.getEffectiveCurrentDay()
-                val input = TextInput.create("numero", "Número de día (0 = automático)", TextInputStyle.SHORT)
+                val input = TextInput.create("numero", TextInputStyle.SHORT)
                     .setPlaceholder("Ej: 1, 5, 12 o 0")
                     .setValue("$current")
                     .setRequired(true)
                     .setMaxLength(4)
                     .build()
                 val modal = Modal.create("hitos:modal_day", "Fijar Día Actual")
-                    .addActionRow(input)
+                    .addComponents(Label.of("Número de día (0 = automático)", input))
                     .build()
                 event.replyModal(modal).queue()
             }
             "add_hito" -> {
                 val modal = Modal.create("hitos:modal_add_hito", "Nuevo Hito de Progreso")
-                    .addActionRow(
-                        TextInput.create("titulo", "Nombre del hito", TextInputStyle.SHORT)
-                            .setPlaceholder("Ej: Gimnasio Plateada")
-                            .setRequired(true)
-                            .setMaxLength(80)
-                            .build()
-                    )
-                    .addActionRow(
-                        TextInput.create("dia", "Día (desde Día 1)", TextInputStyle.SHORT)
-                            .setPlaceholder("Ej: 4")
-                            .setRequired(true)
-                            .setMaxLength(4)
-                            .build()
-                    )
-                    .addActionRow(
-                        TextInput.create("subtitulo", "Líder o detalle (opcional)", TextInputStyle.SHORT)
-                            .setPlaceholder("Ej: Líder Brock")
-                            .setRequired(false)
-                            .setMaxLength(80)
-                            .build()
-                    )
-                    .addActionRow(
-                        TextInput.create("recompensa", "Recompensa (opcional)", TextInputStyle.SHORT)
-                            .setPlaceholder("Ej: 2500$ + 2 Caramelos Raros")
-                            .setRequired(false)
-                            .setMaxLength(100)
-                            .build()
+                    .addComponents(
+                        Label.of(
+                            "Nombre del hito",
+                            TextInput.create("titulo", TextInputStyle.SHORT)
+                                .setPlaceholder("Ej: Gimnasio Plateada")
+                                .setRequired(true)
+                                .setMaxLength(80)
+                                .build()
+                        ),
+                        Label.of(
+                            "Día (desde Día 1)",
+                            TextInput.create("dia", TextInputStyle.SHORT)
+                                .setPlaceholder("Ej: 4")
+                                .setRequired(true)
+                                .setMaxLength(4)
+                                .build()
+                        ),
+                        Label.of(
+                            "Líder o detalle (opcional)",
+                            TextInput.create("subtitulo", TextInputStyle.SHORT)
+                                .setPlaceholder("Ej: Líder Brock")
+                                .setRequired(false)
+                                .setMaxLength(80)
+                                .build()
+                        ),
+                        Label.of(
+                            "Recompensa (opcional)",
+                            TextInput.create("recompensa", TextInputStyle.SHORT)
+                                .setPlaceholder("Ej: 2500$ + 2 Caramelos Raros")
+                                .setRequired(false)
+                                .setMaxLength(100)
+                                .build()
+                        )
                     )
                     .build()
                 event.replyModal(modal).queue()
             }
             "add_event" -> {
                 val modal = Modal.create("hitos:modal_add_event", "Nuevo Evento Especial")
-                    .addActionRow(
-                        TextInput.create("titulo", "Nombre del evento", TextInputStyle.SHORT)
-                            .setPlaceholder("Ej: Torneo de Bienvenida")
-                            .setRequired(true)
-                            .setMaxLength(80)
-                            .build()
-                    )
-                    .addActionRow(
-                        TextInput.create("dia", "Día (desde Día 1)", TextInputStyle.SHORT)
-                            .setPlaceholder("Ej: 7")
-                            .setRequired(true)
-                            .setMaxLength(4)
-                            .build()
-                    )
-                    .addActionRow(
-                        TextInput.create("descripcion", "Detalle breve (opcional)", TextInputStyle.SHORT)
-                            .setPlaceholder("Ej: Combates 3v3 en la arena")
-                            .setRequired(false)
-                            .setMaxLength(100)
-                            .build()
+                    .addComponents(
+                        Label.of(
+                            "Nombre del evento",
+                            TextInput.create("titulo", TextInputStyle.SHORT)
+                                .setPlaceholder("Ej: Torneo de Bienvenida")
+                                .setRequired(true)
+                                .setMaxLength(80)
+                                .build()
+                        ),
+                        Label.of(
+                            "Día (desde Día 1)",
+                            TextInput.create("dia", TextInputStyle.SHORT)
+                                .setPlaceholder("Ej: 7")
+                                .setRequired(true)
+                                .setMaxLength(4)
+                                .build()
+                        ),
+                        Label.of(
+                            "Detalle breve (opcional)",
+                            TextInput.create("descripcion", TextInputStyle.SHORT)
+                                .setPlaceholder("Ej: Combates 3v3 en la arena")
+                                .setRequired(false)
+                                .setMaxLength(100)
+                                .build()
+                        )
                     )
                     .build()
                 event.replyModal(modal).queue()
@@ -400,17 +412,17 @@ object HitosDiscordUi {
                     event.reply("No se encontró ese hito.").setEphemeral(true).queue()
                     return true
                 }
-                val titleInput = TextInput.create("titulo", "Nombre", TextInputStyle.SHORT)
+                val titleInput = TextInput.create("titulo", TextInputStyle.SHORT)
                     .setRequired(true)
                     .setMaxLength(80)
                     .apply { if (entry.title.isNotBlank()) setValue(entry.title.take(80)) }
                     .build()
-                val dayInput = TextInput.create("dia", "Día de inicio", TextInputStyle.SHORT)
+                val dayInput = TextInput.create("dia", TextInputStyle.SHORT)
                     .setRequired(true)
                     .setMaxLength(4)
                     .setValue("${entry.dayOffset}")
                     .build()
-                val subInput = TextInput.create("subtitulo", "Líder / Detalle", TextInputStyle.SHORT)
+                val subInput = TextInput.create("subtitulo", TextInputStyle.SHORT)
                     .setRequired(false)
                     .setMaxLength(80)
                     .apply {
@@ -418,16 +430,18 @@ object HitosDiscordUi {
                         if (sub.isNotBlank()) setValue(sub.take(80))
                     }
                     .build()
-                val durInput = TextInput.create("duracion", "Duración en días", TextInputStyle.SHORT)
+                val durInput = TextInput.create("duracion", TextInputStyle.SHORT)
                     .setRequired(true)
                     .setMaxLength(3)
                     .setValue("${entry.durationDays}")
                     .build()
                 val modal = Modal.create("hitos:modal_edit_info:${entry.id}", "Editar Hito")
-                    .addActionRow(titleInput)
-                    .addActionRow(dayInput)
-                    .addActionRow(subInput)
-                    .addActionRow(durInput)
+                    .addComponents(
+                        Label.of("Nombre", titleInput),
+                        Label.of("Día de inicio", dayInput),
+                        Label.of("Líder / Detalle", subInput),
+                        Label.of("Duración en días", durInput)
+                    )
                     .build()
                 event.replyModal(modal).queue()
             }
@@ -437,21 +451,23 @@ object HitosDiscordUi {
                     event.reply("No se encontró ese hito.").setEphemeral(true).queue()
                     return true
                 }
-                val moneyInput = TextInput.create("dinero", "CobbleDollars (número)", TextInputStyle.SHORT)
+                val moneyInput = TextInput.create("dinero", TextInputStyle.SHORT)
                     .setPlaceholder("Ej: 2500")
                     .setRequired(true)
                     .setMaxLength(12)
                     .setValue("${entry.rewardDollars}")
                     .build()
-                val descInput = TextInput.create("descripcion", "Texto de recompensa (opcional)", TextInputStyle.SHORT)
+                val descInput = TextInput.create("descripcion", TextInputStyle.SHORT)
                     .setPlaceholder("Ej: 2500$ + 2 Caramelos Raros")
                     .setRequired(false)
                     .setMaxLength(100)
                     .apply { if (entry.rewardSummary.isNotBlank()) setValue(entry.rewardSummary.take(100)) }
                     .build()
                 val modal = Modal.create("hitos:modal_edit_reward:${entry.id}", "Recompensa del Hito")
-                    .addActionRow(moneyInput)
-                    .addActionRow(descInput)
+                    .addComponents(
+                        Label.of("CobbleDollars (número)", moneyInput),
+                        Label.of("Texto de recompensa (opcional)", descInput)
+                    )
                     .build()
                 event.replyModal(modal).queue()
             }

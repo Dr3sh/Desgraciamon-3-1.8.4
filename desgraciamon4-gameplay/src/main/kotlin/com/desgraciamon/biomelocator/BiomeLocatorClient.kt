@@ -80,6 +80,15 @@ class BiomeLocatorClient : ClientModInitializer {
         val state = BiomeLocatorClientState
         if (state.activeTrackedBiome == null) return
         if (state.navStatus != "FOUND" && state.navStatus != "SEARCHING") return
+        if (state.navStatus == "FOUND") {
+            val dimPath = player.level().dimension().location().path.lowercase()
+            val playerDim = when {
+                dimPath == "the_nether" || dimPath.contains("nether") -> "nether"
+                dimPath == "the_end" || dimPath.contains("end") -> "end"
+                else -> "overworld"
+            }
+            if (state.navDimension.isNotBlank() && state.navDimension.lowercase() != playerDim) return
+        }
 
         val screenW = client.window.guiScaledWidth
         val widgetW = 164
@@ -98,6 +107,10 @@ class BiomeLocatorClient : ClientModInitializer {
         graphics.blit(ICON_INVENTORY, x + 6, y + 3, 0f, 0f, 16, 16, 16, 16)
 
         if (state.navStatus == "SEARCHING") {
+            if (System.currentTimeMillis() - state.navLastUpdatedMs > 15_000L) {
+                state.navStatus = "STOPPED"
+                return
+            }
             graphics.drawString(client.font, "Sintonizando señal...", x + 26, y + 7, 0xFFE2D6A5.toInt(), false)
             return
         }
@@ -131,8 +144,8 @@ class BiomeLocatorClient : ClientModInitializer {
 
         graphics.drawString(client.font, bName, x + 26, y + 3, 0xFFFFFFFF.toInt(), false)
 
-        val distText = if (dist > 50) "~${dist}m" else "¡Aquí!"
-        graphics.drawString(client.font, "§7Distancia: §e$distText", x + 26, y + 12, 0xFF8A9A96.toInt(), false)
+        val distText = if (dist > 50) "~${dist}m (Y${state.navTargetY})" else "¡Aquí!"
+        graphics.drawString(client.font, "§7Dist: §e$distText", x + 26, y + 12, 0xFF8A9A96.toInt(), false)
 
         // Direction Arrow in gold/emerald
         graphics.drawString(client.font, "§a§l$arrow", x + widgetW - 16, y + 6, 0xFF33D17A.toInt(), false)

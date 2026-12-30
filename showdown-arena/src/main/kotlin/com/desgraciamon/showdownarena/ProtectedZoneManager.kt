@@ -344,6 +344,5 @@ object ProtectedZoneManager {
             )
         }
         registerCmd("zonaprotegida")
-        registerCmd("zp")
     }
 }

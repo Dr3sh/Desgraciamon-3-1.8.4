@@ -60,6 +60,7 @@ object CinematicClientEngine {
     private var virtualCameraEntity: ArmorStand? = null
     private var previousHideGui: Boolean? = null
     private var activeMusicSound: SoundInstance? = null
+    private var pendingMusicRoute: CinematicRoute? = null
     private var entryFadeTriggered = false
     private var exitFadeTriggered = false
 
@@ -75,9 +76,18 @@ object CinematicClientEngine {
         private set
     var fadeStartSec: Double = 0.0
         private set
+    var fadeUsesEpochClock: Boolean = false
+        private set
+
+    private var preparingRoute: CinematicRoute? = null
+    private var prepareStartClientMs: Long = 0L
+    private var animationsReadyForPrepare: Boolean = false
+    private var chunksReadyForPrepare: Boolean = false
+    private var sentReadyForPrepare: Boolean = false
 
     fun resetFade() {
         fadeDurationSec = 0f
+        fadeUsesEpochClock = false
     }
 
     // Acciones ya disparadas para no repetirlas (por índice de keyframe)
@@ -86,20 +96,33 @@ object CinematicClientEngine {
 
     fun isCinematicActive(): Boolean = activeRoute != null
 
-    fun currentElapsedSec(): Double {
+    private fun rawElapsedSec(): Double {
         if (isPaused) return pausedElapsedSec
         if (startServerMs == 0L) return 0.0
         val serverNow = System.currentTimeMillis() + serverClockOffsetMs
         val rawMs = (serverNow - startServerMs).toDouble() + driftCorrectionMs
-        return (rawMs / 1000.0).coerceAtLeast(0.0)
+        return rawMs / 1000.0
     }
+
+    fun currentElapsedSec(): Double = rawElapsedSec().coerceAtLeast(0.0)
 
     @Suppress("UNCHECKED_CAST")
     fun preparePlayback(route: CinematicRoute, requiredAnimations: List<String>) {
         isPreparing = true
+        preparingRoute = route
+        prepareStartClientMs = System.currentTimeMillis()
+        animationsReadyForPrepare = false
+        chunksReadyForPrepare = false
+        sentReadyForPrepare = false
+
         activeFadeColor = parseColor(route.transitionFadeColor)
         if (route.entryMode == TransitionMode.FADE) {
-            triggerFade(activeFadeColor, (route.transitionFadeSeconds.toFloat() * 1.4f).coerceAtLeast(0.8f), System.currentTimeMillis() / 1000.0)
+            triggerFade(
+                activeFadeColor,
+                (route.transitionFadeSeconds.toFloat() * 1.4f).coerceAtLeast(0.8f),
+                System.currentTimeMillis() / 1000.0,
+                useEpochClock = true
+            )
         }
 
         val share = FabricLoader.getInstance().objectShare
@@ -108,11 +131,50 @@ object CinematicClientEngine {
             hook.accept(requiredAnimations) {
                 Minecraft.getInstance().execute {
                     if (isPreparing) {
-                        ClientPlayNetworking.send(CinematicClientReadyPayload(route.name))
+                        animationsReadyForPrepare = true
+                        tryFinishPrepare()
                     }
                 }
             }
         } else {
+            animationsReadyForPrepare = true
+            tryFinishPrepare()
+        }
+    }
+
+    fun tickPrepare(client: Minecraft) {
+        if (!isPreparing) return
+        val route = preparingRoute ?: return
+        if (!chunksReadyForPrepare) {
+            val level = client.level
+            val timedOut = System.currentTimeMillis() - prepareStartClientMs >= 2000L
+            if (timedOut) {
+                chunksReadyForPrepare = true
+            } else if (level != null) {
+                val startPos = route.evaluatePosition(0.0)
+                val cx0 = kotlin.math.floor(startPos.x).toInt() shr 4
+                val cz0 = kotlin.math.floor(startPos.z).toInt() shr 4
+                var allLoaded = true
+                outer@ for (dx in -2..2) {
+                    for (dz in -2..2) {
+                        if (!level.chunkSource.hasChunk(cx0 + dx, cz0 + dz)) {
+                            allLoaded = false
+                            break@outer
+                        }
+                    }
+                }
+                if (allLoaded) {
+                    chunksReadyForPrepare = true
+                }
+            }
+        }
+        tryFinishPrepare()
+    }
+
+    private fun tryFinishPrepare() {
+        val route = preparingRoute ?: return
+        if (isPreparing && animationsReadyForPrepare && chunksReadyForPrepare && !sentReadyForPrepare) {
+            sentReadyForPrepare = true
             ClientPlayNetworking.send(CinematicClientReadyPayload(route.name))
         }
     }
@@ -144,7 +206,12 @@ object CinematicClientEngine {
         }
 
         val client = Minecraft.getInstance()
+        val wasPreparing = isPreparing
         isPreparing = false
+        preparingRoute = null
+        animationsReadyForPrepare = false
+        chunksReadyForPrepare = false
+        sentReadyForPrepare = false
         isPaused = false
         activeRoute = route
         serverClockOffsetMs = serverNowMs - System.currentTimeMillis()
@@ -155,8 +222,14 @@ object CinematicClientEngine {
         isEditorMode = false
         editorRoute = null
         triggeredKeyframeIndices.clear()
+        if (wasPreparing && route.entryMode == TransitionMode.FADE && fadeDurationSec > 0f) {
+            entryFadeTriggered = true
+        } else {
+            fadeDurationSec = 0f
+            fadeUsesEpochClock = false
+            entryFadeTriggered = false
+        }
         shakeDurationSec = 0f
-        entryFadeTriggered = false
         exitFadeTriggered = false
 
         if (previousHideGui == null) {
@@ -177,7 +250,11 @@ object CinematicClientEngine {
             client.cameraEntity = cam
         }
 
-        // Iniciar música sincronizada si la ruta tiene pista
+        stopMusic()
+        pendingMusicRoute = route
+    }
+
+    private fun startRouteMusicNow(route: CinematicRoute) {
         stopMusic()
         route.musicSound?.trim()?.takeIf { it.isNotEmpty() }?.let { soundId ->
             val rl = ResourceLocation.tryParse(soundId)
@@ -196,14 +273,19 @@ object CinematicClientEngine {
                     true
                 )
                 activeMusicSound = inst
-                client.soundManager.play(inst)
+                Minecraft.getInstance().soundManager.play(inst)
             }
         }
     }
 
     fun stopPlayback(reason: String = "finished") {
         activeRoute = null
+        pendingMusicRoute = null
         isPreparing = false
+        preparingRoute = null
+        animationsReadyForPrepare = false
+        chunksReadyForPrepare = false
+        sentReadyForPrepare = false
         isPaused = false
         startServerMs = 0L
         driftCorrectionMs = 0.0
@@ -212,6 +294,7 @@ object CinematicClientEngine {
         editorRoute = null
         triggeredKeyframeIndices.clear()
         fadeDurationSec = 0f
+        fadeUsesEpochClock = false
         shakeDurationSec = 0f
         entryFadeTriggered = false
         exitFadeTriggered = false
@@ -251,10 +334,16 @@ object CinematicClientEngine {
         shakeStartSec = currentElapsed
     }
 
-    fun triggerFade(color: Int, durationSec: Float, currentElapsed: Double = currentElapsedSec()) {
+    fun triggerFade(
+        color: Int,
+        durationSec: Float,
+        currentElapsed: Double = currentElapsedSec(),
+        useEpochClock: Boolean = false
+    ) {
         activeFadeColor = color
         fadeDurationSec = if (durationSec > 0.05f) durationSec else 0.8f
         fadeStartSec = currentElapsed
+        fadeUsesEpochClock = useEpochClock
     }
 
     fun parseColor(colorStr: String?): Int {
@@ -287,11 +376,53 @@ object CinematicClientEngine {
         val route = activeRoute ?: return
         val client = Minecraft.getInstance()
         val player = client.player ?: return
+        val level = client.level ?: return
 
-        val elapsedSec = currentElapsedSec()
+        if (virtualCameraEntity != null && virtualCameraEntity?.level() !== level) {
+            virtualCameraEntity = null
+        }
+
+        val rawSec = rawElapsedSec()
+        if (rawSec < 0.0) {
+            val holdPos = route.evaluatePosition(0.0)
+            val (holdYaw, holdPitch, holdRoll) = route.evaluateRotationFull(0.0)
+            cameraPos = holdPos
+            cameraYaw = holdYaw
+            cameraPitch = holdPitch
+            cameraRoll = holdRoll
+            if (virtualCameraEntity == null) {
+                val cam = ArmorStand(level, holdPos.x, holdPos.y, holdPos.z)
+                cam.isInvisible = true
+                cam.isNoGravity = true
+                virtualCameraEntity = cam
+            }
+            virtualCameraEntity?.let { cam ->
+                if (client.cameraEntity !== cam) {
+                    client.cameraEntity = cam
+                }
+                cam.setPosRaw(holdPos.x, holdPos.y, holdPos.z)
+                cam.xo = holdPos.x
+                cam.yo = holdPos.y
+                cam.zo = holdPos.z
+                cam.yRot = holdYaw
+                cam.yRotO = holdYaw
+                cam.xRot = holdPitch
+                cam.xRotO = holdPitch
+                cam.yHeadRot = holdYaw
+                cam.yHeadRotO = holdYaw
+            }
+            return
+        }
+
+        pendingMusicRoute?.let { r ->
+            pendingMusicRoute = null
+            startRouteMusicNow(r)
+        }
+
+        val elapsedSec = rawSec.coerceAtLeast(0.0)
         val totalSec = route.totalDurationSeconds()
 
-        if (elapsedSec >= totalSec && !route.loop) {
+        if (!route.loop && elapsedSec >= totalSec + 2.5) {
             stopPlayback("completed")
             return
         }
@@ -397,8 +528,8 @@ object CinematicClientEngine {
         cameraPitch = finalPitch
         cameraRoll = catRoll
 
-        if (virtualCameraEntity == null && client.level != null) {
-            val cam = ArmorStand(client.level!!, finalPos.x, finalPos.y, finalPos.z)
+        if (virtualCameraEntity == null) {
+            val cam = ArmorStand(level, finalPos.x, finalPos.y, finalPos.z)
             cam.isInvisible = true
             cam.isNoGravity = true
             virtualCameraEntity = cam
@@ -412,7 +543,11 @@ object CinematicClientEngine {
             cam.yo = finalPos.y
             cam.zo = finalPos.z
             cam.yRot = finalYaw
+            cam.yRotO = finalYaw
             cam.xRot = finalPitch
+            cam.xRotO = finalPitch
+            cam.yHeadRot = finalYaw
+            cam.yHeadRotO = finalYaw
         }
 
         checkLocalTriggers(route, cycleSec, elapsedSec)
@@ -460,6 +595,22 @@ object CinematicClientEngine {
                         val evt = BuiltInRegistries.SOUND_EVENT.get(rl) ?: SoundEvent.createVariableRangeEvent(rl)
                         Minecraft.getInstance().soundManager.play(SimpleSoundInstance.forUI(evt, 1.0f, 1.0f))
                     }
+                }
+
+                kf.animationTrigger?.trim()?.takeIf { it.isNotEmpty() }?.let { animName ->
+                    val totalSec = route.totalDurationSeconds()
+                    val cycleStartMs = if (route.loop && totalSec > 0.0) {
+                        startServerMs + (lastLoopCycle.toLong() * (totalSec * 1000.0).toLong())
+                    } else {
+                        startServerMs
+                    }
+                    val kfStartServerMs = cycleStartMs + (accumulated * 1000.0).toLong()
+                    val syncKey = "${route.name}:$lastLoopCycle:$idx:$animName"
+                    val serverNowApprox = System.currentTimeMillis() + serverClockOffsetMs
+                    @Suppress("UNCHECKED_CAST")
+                    val hook = FabricLoader.getInstance().objectShare.get("desgraciamon:play_cinematic_animation")
+                        as? java.util.function.Consumer<Array<Any>>
+                    hook?.accept(arrayOf(animName, "rellenar", kfStartServerMs, serverNowApprox, syncKey))
                 }
 
                 kf.shaderEffect?.let { effect ->
@@ -560,6 +711,7 @@ object CinematicClientEngine {
             val effectBadge = when {
                 selKf.fadeColor != null -> "§6[Fade: ${selKf.fadeColor}]"
                 selKf.animationTrigger != null -> "§d[Anim: ${selKf.animationTrigger}]"
+                selKf.commandTrigger != null -> "§e[Cmd]"
                 selKf.isSeasonJump -> "§d[SALTO]"
                 selKf.shaderEffect != null -> "§b[Shader: ${selKf.shaderEffect}]"
                 else -> "§8(Sin efectos)"

@@ -12,6 +12,7 @@ import java.nio.file.StandardCopyOption
 object DailyMissionCatalog {
     const val CLASSPATH_RESOURCE: String = "/data/desgraciamon4_announcements/daily-missions.json"
     const val FILE_NAME: String = "daily-missions.json"
+    const val MIN_DAILY_MONEY_REWARD: Long = 12_000L
 
     private val defaultLogger: Logger = LoggerFactory.getLogger("desgraciamon4-announcements")
 
@@ -222,6 +223,9 @@ object DailyMissionCatalog {
                 mission.isGuildMission = false
                 mission.targetUsesMemberCount = false
                 mission.dailySlot = slot
+                if (mission.moneyReward in 1L until MIN_DAILY_MONEY_REWARD) {
+                    mission.moneyReward = MIN_DAILY_MONEY_REWARD
+                }
                 if (mission.categoryTag.isBlank()) mission.categoryTag = tag
                 if (mission.color.isBlank()) mission.color = file.uiTheme.dailyAccentHex.ifBlank { "#38BDF8" }
                 if (mission.bodyColor.isBlank()) mission.bodyColor = file.uiTheme.textColorHex.ifBlank { "#E6EDF3" }
@@ -230,11 +234,19 @@ object DailyMissionCatalog {
             return out
         }
 
+        val normalizedBonus = file.dailyBonus.copy(
+            moneyReward = if (file.dailyBonus.moneyReward in 1L until MIN_DAILY_MONEY_REWARD) {
+                MIN_DAILY_MONEY_REWARD
+            } else {
+                file.dailyBonus.moneyReward
+            }
+        )
+
         return DailyMissionsFile(
             schemaVersion = if (file.schemaVersion <= 0) 1 else file.schemaVersion,
             cycle = file.cycle,
             uiTheme = file.uiTheme,
-            dailyBonus = file.dailyBonus,
+            dailyBonus = normalizedBonus,
             itemsMissions = normalizeList(file.itemsMissions, 1, "ITEMS"),
             captureMissions = normalizeList(file.captureMissions, 2, "CAPTURA"),
             combatMissions = normalizeList(file.combatMissions, 3, "COMBATE")

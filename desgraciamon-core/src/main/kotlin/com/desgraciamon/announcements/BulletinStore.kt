@@ -24,9 +24,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.text.NumberFormat
 import java.time.Clock
 import java.time.LocalDate
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -1330,6 +1332,12 @@ object BulletinStore {
             return
         }
         grantRewards(player, mission)
+        if (mission.moneyReward > 0) {
+            val formatted = NumberFormat.getIntegerInstance(Locale.US).format(mission.moneyReward)
+            player.sendSystemMessage(
+                Component.literal("§a[Misiones] §fRecibiste §e+\$$formatted CobbleDollars§f por completar §b${mission.title}§f.")
+            )
+        }
         if (mission.repeatable && mission.dailySlot == 0) {
             state.completedMissions.remove(missionId)
             state.claimedMissions.remove(missionId)
@@ -1375,13 +1383,46 @@ object BulletinStore {
 
     private fun grantMoney(player: ServerPlayer, amount: Long): Boolean {
         if (amount <= 0L) return true
-        if (CobbleDollarsBridge.deposit(player, amount)) return true
-        return runCatching {
+        val balanceBefore = CobbleDollarsBridge.getBalance(player)
+        if (CobbleDollarsBridge.deposit(player, amount)) {
+            val balanceAfter = CobbleDollarsBridge.getBalance(player)
+            AnnouncementsMod.logger.info(
+                "Mission money payout: player={} amount={} before={} after={}",
+                player.gameProfile.name,
+                amount,
+                balanceBefore,
+                balanceAfter
+            )
+            return true
+        }
+        val balanceAfterDepositAttempt = CobbleDollarsBridge.getBalance(player)
+        if (balanceAfterDepositAttempt > balanceBefore) {
+            AnnouncementsMod.logger.warn(
+                "CobbleDollarsBridge.deposit returned false but balance increased for player={} amount={} before={} after={}; skipping command fallback",
+                player.gameProfile.name,
+                amount,
+                balanceBefore,
+                balanceAfterDepositAttempt
+            )
+            return true
+        }
+        val commandSuccess = runCatching {
             val command = "cobbledollars give ${player.gameProfile.name} $amount"
             player.server.commands.dispatcher.execute(command, player.server.createCommandSourceStack()) > 0
         }.onFailure { exception ->
             AnnouncementsMod.logger.error("Could not give $amount CobbleDollars to ${player.gameProfile.name}", exception)
         }.getOrDefault(false)
+        if (commandSuccess) {
+            val balanceAfterCmd = CobbleDollarsBridge.getBalance(player)
+            AnnouncementsMod.logger.info(
+                "Mission money payout (command fallback): player={} amount={} before={} after={}",
+                player.gameProfile.name,
+                amount,
+                balanceBefore,
+                balanceAfterCmd
+            )
+        }
+        return commandSuccess
     }
 
     fun stateFor(uuid: UUID): PlayerBulletinState = playerStates.computeIfAbsent(uuid) { PlayerBulletinState() }

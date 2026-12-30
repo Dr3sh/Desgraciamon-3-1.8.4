@@ -50,13 +50,6 @@ object CinematicCommands {
         val rootCinematica = Commands.literal("cinematicas")
                 .requires { it.hasPermission(2) }
                 .then(
-                    Commands.literal("toolbox")
-                        .executes { ctx ->
-                            DirectorToolbox.giveToolbox(ctx.source.playerOrException)
-                            1
-                        }
-                )
-                .then(
                     Commands.literal("reproducir")
                         .then(
                             Commands.argument("ruta", StringArgumentType.word())
@@ -159,7 +152,7 @@ object CinematicCommands {
         val directorNode = Commands.literal("director")
             .requires { it.hasPermission(2) }
                 .then(
-                    Commands.literal("toolbox")
+                    Commands.literal("herramientas")
                         .executes { ctx ->
                             DirectorToolbox.giveToolbox(ctx.source.playerOrException)
                             1
@@ -211,7 +204,7 @@ object CinematicCommands {
                                             .append("  ")
                                             .append(btn("[GUI]", "/cinematicas director gui", "Abrir editor visual de ruta", ChatFormatting.LIGHT_PURPLE))
                                             .append("  ")
-                                            .append(btn("[Toolbox]", "/cinematicas toolbox", "Obtener herramientas en mano", ChatFormatting.YELLOW))
+                                            .append(btn("[Herramientas]", "/cinematicas director herramientas", "Obtener herramientas en mano", ChatFormatting.YELLOW))
                                             .append("  ")
                                             .append(btn("[Probar]", "/cinematicas director probar", "Reproducir cinemática en tiempo real", ChatFormatting.GOLD))
                                             .append("  ")
@@ -249,7 +242,7 @@ object CinematicCommands {
                                 .executes { ctx ->
                                     val player = ctx.source.playerOrException
                                     val active = getPlayerActiveRoute(player) ?: run {
-                                        player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                        player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                         return@executes 0
                                     }
                                     val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -272,7 +265,7 @@ object CinematicCommands {
                             // Si no se especifica índice, mover el punto más cercano al jugador
                             val player = ctx.source.playerOrException
                             val active = getPlayerActiveRoute(player) ?: run {
-                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                 return@executes 0
                             }
                             if (active.keyframes.isEmpty()) {
@@ -297,7 +290,7 @@ object CinematicCommands {
                                 .executes { ctx ->
                                     val player = ctx.source.playerOrException
                                     val active = getPlayerActiveRoute(player) ?: run {
-                                        player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                        player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                         return@executes 0
                                     }
                                     val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -317,7 +310,7 @@ object CinematicCommands {
                                 .executes { ctx ->
                                     val player = ctx.source.playerOrException
                                     val active = getPlayerActiveRoute(player) ?: run {
-                                        player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                        player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                         return@executes 0
                                     }
                                     val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -399,7 +392,7 @@ object CinematicCommands {
                                         .executes { ctx ->
                                             val player = ctx.source.playerOrException
                                             val active = getPlayerActiveRoute(player) ?: run {
-                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                                 return@executes 0
                                             }
                                             val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -430,7 +423,7 @@ object CinematicCommands {
                                         .executes { ctx ->
                                             val player = ctx.source.playerOrException
                                             val active = getPlayerActiveRoute(player) ?: run {
-                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                                 return@executes 0
                                             }
                                             val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -460,7 +453,7 @@ object CinematicCommands {
                                         .executes { ctx ->
                                             val player = ctx.source.playerOrException
                                             val active = getPlayerActiveRoute(player) ?: run {
-                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                                 return@executes 0
                                             }
                                             val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -485,7 +478,7 @@ object CinematicCommands {
                                         .executes { ctx ->
                                             val player = ctx.source.playerOrException
                                             val active = getPlayerActiveRoute(player) ?: run {
-                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                                 return@executes 0
                                             }
                                             val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -525,7 +518,7 @@ object CinematicCommands {
                                         .executes { ctx ->
                                             val player = ctx.source.playerOrException
                                             val active = getPlayerActiveRoute(player) ?: run {
-                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                                 return@executes 0
                                             }
                                             val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -542,22 +535,51 @@ object CinematicCommands {
                         )
                 )
                 .then(
+                    Commands.literal("comando")
+                        .then(
+                            Commands.argument("indice", IntegerArgumentType.integer(1))
+                                .then(
+                                    Commands.argument("comando", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val player = ctx.source.playerOrException
+                                            val active = getPlayerActiveRoute(player) ?: run {
+                                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
+                                                return@executes 0
+                                            }
+                                            val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
+                                            val rawCmd = StringArgumentType.getString(ctx, "comando").trim()
+                                            if (idx in active.keyframes.indices) {
+                                                active.keyframes[idx].commandTrigger = if (rawCmd.equals("none", ignoreCase = true) || rawCmd.isBlank()) null else rawCmd
+                                                CinematicRouteStorage.saveRoute(active)
+                                                CinematicPackets.play(player, active.name, CinematicRouteStorage.toJson(active), -1L)
+                                                val desc = active.keyframes[idx].commandTrigger ?: "(eliminado)"
+                                                player.sendSystemMessage(Component.literal("§aComando Admin del punto #${idx + 1}: §e$desc"))
+                                            } else {
+                                                player.sendSystemMessage(Component.literal("§cÍndice fuera de rango (1..${active.keyframes.size})."))
+                                            }
+                                            1
+                                        }
+                                )
+                        )
+                )
+                .then(
                     Commands.literal("puntos")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
                             val active = getPlayerActiveRoute(player) ?: run {
-                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                 return@executes 0
                             }
                             player.sendSystemMessage(Component.literal("§6══════════ PUNTOS DE '${active.name}' (${active.keyframes.size}) ══════════"))
                             if (active.keyframes.isEmpty()) {
-                                player.sendSystemMessage(Component.literal("§7(Sin puntos guardados aún. Usa /director add)"))
+                                player.sendSystemMessage(Component.literal("§7(Sin puntos guardados aún. Usa /cinematicas director agregar)"))
                             } else {
                                 for ((i, k) in active.keyframes.withIndex()) {
                                     val id = i + 1
                                     val effectsList = mutableListOf<String>()
                                     if (k.fadeColor != null) effectsList += "Fade:${k.fadeColor}"
                                     if (k.animationTrigger != null) effectsList += "Anim:${k.animationTrigger}"
+                                    if (k.commandTrigger != null) effectsList += "Cmd:${k.commandTrigger!!.take(24)}"
                                     if (k.isSeasonJump) effectsList += "Salto"
                                     if (k.shaderEffect != null) effectsList += "Shader:${k.shaderEffect}"
                                     val effStr = if (effectsList.isEmpty()) "§8(sin efectos)" else "§b[${effectsList.joinToString(", ")}]"
@@ -570,6 +592,8 @@ object CinematicCommands {
                                         .append(btn("[Fade]", "/cinematicas director transicion $id ", "Asignar fade de color", ChatFormatting.GOLD, suggest = true))
                                         .append(" ")
                                         .append(btn("[Anim]", "/cinematicas director animacion $id ", "Vincular animación", ChatFormatting.LIGHT_PURPLE, suggest = true))
+                                        .append(" ")
+                                        .append(btn("[Cmd]", "/cinematicas director comando $id ", "Ejecutar comando con permisos admin", ChatFormatting.AQUA, suggest = true))
                                         .append(" ")
                                         .append(btn("[Borrar]", "/cinematicas director remover $id", "Eliminar este punto", ChatFormatting.RED))
                                     player.sendSystemMessage(line)
@@ -584,7 +608,7 @@ object CinematicCommands {
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
                             val active = getPlayerActiveRoute(player) ?: run {
-                                ctx.source.sendFailure(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+                                ctx.source.sendFailure(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
                                 return@executes 0
                             }
                             CinematicServerManager.playCinematic(ctx.source.server, active, player)
@@ -606,14 +630,13 @@ object CinematicCommands {
                         }
                 )
 
-        val mainNode = dispatcher.register(rootCinematica.then(directorNode))
-        dispatcher.register(Commands.literal("cinematica").requires { it.hasPermission(2) }.redirect(mainNode))
+        dispatcher.register(rootCinematica.then(directorNode))
     }
 
     private fun addKeyframe(ctx: com.mojang.brigadier.context.CommandContext<CommandSourceStack>, duration: Double): Int {
         val player = ctx.source.playerOrException
         val active = getPlayerActiveRoute(player) ?: run {
-            ctx.source.sendFailure(Component.literal("§cNo estás editando ninguna ruta. Inicia edición con /director edit <nombre>"))
+            ctx.source.sendFailure(Component.literal("§cNo estás editando ninguna ruta. Inicia edición con /cinematicas director editar <nombre>"))
             return 0
         }
 
@@ -640,6 +663,8 @@ object CinematicCommands {
             .append("  ")
             .append(btn("[Shader]", "/cinematicas director shader $nextId ", "Vincular un shader especial", ChatFormatting.AQUA, suggest = true))
             .append("  ")
+            .append(btn("[Comando]", "/cinematicas director comando $nextId ", "Ejecutar comando con permisos admin", ChatFormatting.GREEN, suggest = true))
+            .append("  ")
             .append(btn("[Tiempo]", "/cinematicas director tiempo $nextId ", "Modificar duración en segundos", ChatFormatting.YELLOW, suggest = true))
             .append("  ")
             .append(btn("[Borrar]", "/cinematicas director remover $nextId", "Eliminar este punto", ChatFormatting.RED))
@@ -651,7 +676,7 @@ object CinematicCommands {
     private fun insertKeyframe(ctx: com.mojang.brigadier.context.CommandContext<CommandSourceStack>, duration: Double): Int {
         val player = ctx.source.playerOrException
         val active = getPlayerActiveRoute(player) ?: run {
-            ctx.source.sendFailure(Component.literal("§cNo estás editando ninguna ruta. Inicia edición con /director edit <nombre>"))
+            ctx.source.sendFailure(Component.literal("§cNo estás editando ninguna ruta. Inicia edición con /cinematicas director editar <nombre>"))
             return 0
         }
         val targetIdx = (IntegerArgumentType.getInteger(ctx, "indice") - 1).coerceIn(0, active.keyframes.size)
@@ -688,7 +713,7 @@ object CinematicCommands {
     private fun setFade(ctx: com.mojang.brigadier.context.CommandContext<CommandSourceStack>, duration: Double): Int {
         val player = ctx.source.playerOrException
         val active = getPlayerActiveRoute(player) ?: run {
-            player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+            player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
             return 0
         }
         val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1
@@ -716,7 +741,7 @@ object CinematicCommands {
     private fun toggleJump(ctx: com.mojang.brigadier.context.CommandContext<CommandSourceStack>, explicit: Boolean?): Int {
         val player = ctx.source.playerOrException
         val active = getPlayerActiveRoute(player) ?: run {
-            player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /director edit <nombre>"))
+            player.sendSystemMessage(Component.literal("§cNo estás editando ninguna ruta. Usa /cinematicas director editar <nombre>"))
             return 0
         }
         val idx = IntegerArgumentType.getInteger(ctx, "indice") - 1

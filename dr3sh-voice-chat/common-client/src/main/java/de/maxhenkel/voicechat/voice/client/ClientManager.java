@@ -71,10 +71,19 @@ public class ClientManager {
     }
 
     public void reconnect() {
+        if (minecraft.getConnection() == null) {
+            Voicechat.LOGGER.warn("Cannot reconnect Dr3sh Studios Voice Chat while not connected to a server");
+            return;
+        }
         if (client != null) {
-            client.close();
+            try {
+                client.close();
+            } catch (Exception e) {
+                Voicechat.LOGGER.warn("Error closing previous voice chat client during reconnect", e);
+            }
             client = null;
         }
+        playerStateManager.setDisabled(false);
         ClientCompatibilityManager.INSTANCE.emitVoiceChatDisconnectedEvent();
         Voicechat.LOGGER.info("Reconnecting Dr3sh Studios Voice Chat...");
         client = new ClientVoicechat();

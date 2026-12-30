@@ -1,9 +1,17 @@
 package com.desgraciamon.discordbridge
 
+import net.dv8tion.jda.api.EmbedBuilder
+import net.dv8tion.jda.api.JDA
 import net.dv8tion.jda.api.Permission
+import net.dv8tion.jda.api.components.actionrow.ActionRow
+import net.dv8tion.jda.api.components.attachmentupload.AttachmentUpload
+import net.dv8tion.jda.api.components.buttons.Button
+import net.dv8tion.jda.api.components.label.Label
+import net.dv8tion.jda.api.components.selections.StringSelectMenu
 import net.dv8tion.jda.api.entities.Guild
 import net.dv8tion.jda.api.entities.MessageEmbed
 import net.dv8tion.jda.api.entities.User
+import net.dv8tion.jda.api.entities.channel.concrete.TextChannel
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent
@@ -13,15 +21,16 @@ import net.dv8tion.jda.api.events.message.MessageReceivedEvent
 import net.dv8tion.jda.api.events.session.ReadyEvent
 import net.dv8tion.jda.api.hooks.ListenerAdapter
 import net.dv8tion.jda.api.interactions.InteractionHook
-import net.dv8tion.jda.api.interactions.components.buttons.Button
-import net.dv8tion.jda.api.interactions.components.selections.StringSelectMenu
+import net.dv8tion.jda.api.modals.Modal
 import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
+import java.awt.Color
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdapter() {
@@ -36,7 +45,82 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
         }
         if (targetGuild != null) targetGuild.updateCommands().addCommands(commands).queue()
         else event.jda.updateCommands().addCommands(commands).queue()
+        refreshSkinChannelMessage(event.jda)
         DiscordBridgeMod.logger.info("Discord Bridge bot is ready (Skin channel ID: ${config.skinChannelId.ifBlank { "Ninguno configurado" }})")
+    }
+
+    private fun refreshSkinChannelMessage(jda: JDA) = refreshSkinChannelMessage(jda, config)
+
+    companion object {
+        private const val FIXED_SKIN_PROMPT_TITLE = "Asignar Skin In-Game desde Discord"
+
+        internal fun refreshSkinChannelMessage(jda: JDA, config: DiscordBridgeConfig) {
+            val channelId = config.skinChannelId.trim()
+            if (channelId.isBlank()) return
+            val channel = jda.getTextChannelById(channelId) ?: return
+            channel.iterableHistory.takeAsync(250).whenComplete { messages, histErr ->
+                if (histErr != null) {
+                    DiscordBridgeMod.logger.warn("No se pudo limpiar el historial del canal de skins: ${histErr.message}")
+                    sendFixedSkinPrompt(channel)
+                    return@whenComplete
+                }
+                val list = messages?.filterNotNull().orEmpty()
+                val selfId = jda.selfUser.id
+                val existingPrompt = list.firstOrNull {
+                    it.author.id == selfId && it.embeds.firstOrNull()?.title == FIXED_SKIN_PROMPT_TITLE
+                }
+                val toDelete = if (existingPrompt != null) list.filter { it.id != existingPrompt.id } else list
+
+                val applyPrompt = {
+                    if (existingPrompt != null) {
+                        existingPrompt.editMessageEmbeds(buildFixedSkinPromptEmbed())
+                            .setComponents(ActionRow.of(Button.success("skin:open_modal", "Elegir skin")))
+                            .queue(null) { err ->
+                                DiscordBridgeMod.logger.warn("No se pudo editar el embed existente, reenviando en silencio: ${err.message}")
+                                sendFixedSkinPrompt(channel)
+                            }
+                    } else {
+                        sendFixedSkinPrompt(channel)
+                    }
+                }
+
+                if (toDelete.isEmpty()) {
+                    applyPrompt()
+                } else {
+                    val futures = channel.purgeMessages(toDelete)
+                    CompletableFuture.allOf(*futures.toTypedArray()).whenComplete { _, _ ->
+                        applyPrompt()
+                    }
+                }
+            }
+        }
+
+        private fun buildFixedSkinPromptEmbed(): MessageEmbed {
+            return EmbedBuilder()
+                .setTitle(FIXED_SKIN_PROMPT_TITLE)
+                .setColor(Color(0x2ECC71))
+                .setDescription(
+                    "Este canal es para asignar tu skin **in-game** directamente desde Discord.\n\n" +
+                        "**¿Cómo funciona?**\n" +
+                        "1. Presiona el botón **Elegir skin** de abajo (o envía la foto directamente al canal).\n" +
+                        "2. Sube el archivo **`.png`** de la skin (la imagen `.png` que pondrías normalmente como skin en Minecraft).\n" +
+                        "3. Elige entre **Steve (Clásico)** o **Alex (Slim)** en el aviso para aplicarla en tu personaje.\n\n" +
+                        "**Requisito obligatorio:** Para que funcione, **sí o sí tu cuenta in-game debe estar vinculada con la cuenta de Discord que estás usando en este momento** (usa `/discord vincular` dentro del juego y `/cuenta vincular` aquí)."
+                )
+                .setFooter("Desgraciamon • Sistema de Skins")
+                .build()
+        }
+
+        private fun sendFixedSkinPrompt(channel: TextChannel) {
+            val embed = buildFixedSkinPromptEmbed()
+            val chooseBtn = Button.success("skin:open_modal", "Elegir skin")
+            channel.sendMessageEmbeds(embed)
+                .setComponents(ActionRow.of(chooseBtn))
+                .setSuppressedNotifications(true)
+                .queue(null) { err ->
+                    DiscordBridgeMod.logger.error("No se pudo enviar el embed inicial al canal de skins", err)
+                }
+        }
     }
 
     override fun onMessageReceived(event: MessageReceivedEvent) {
@@ -165,7 +249,7 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
                     val embed = ProfileService.buildEmbed(server, targetUser, playerId)
                     val activeRegion = GymBridge.getSummary(server, playerId).regionId
                     val selectMenu = buildRegionSelectMenu(playerId, targetUser.id, activeRegion)
-                    hook.editOriginalEmbeds(embed).setActionRow(selectMenu).queue(null) { ex ->
+                    hook.editOriginalEmbeds(embed).setComponents(ActionRow.of(selectMenu)).queue(null) { ex: Throwable ->
                         DiscordBridgeMod.logger.error("Error editing profile response", ex)
                     }
                 } catch (t: Throwable) {
@@ -442,6 +526,7 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
                 val channel = event.getOption("canal")!!.asChannel
                 config.skinChannelId = channel.id
                 config.save()
+                refreshSkinChannelMessage(event.jda)
                 event.reply("Canal automático de skins configurado en <#${channel.id}>.")
                     .setEphemeral(true)
                     .queue()
@@ -512,7 +597,7 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
                 if (linkedMcName != null) {
                     val btnSteve = Button.success("sk:c:${result.textureHash}:${author.id}", "Steve (Clásico) • $linkedMcName")
                     val btnAlex = Button.primary("sk:s:${result.textureHash}:${author.id}", "Alex (Slim) • $linkedMcName")
-                    action.setActionRow(btnSteve, btnAlex)
+                    action.setComponents(ActionRow.of(btnSteve, btnAlex))
                 }
                 action.queue({ msg ->
                     msg.delete().queueAfter(24, TimeUnit.HOURS, null) { /* ignore */ }
@@ -547,7 +632,7 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
                 if (linkedMcName != null) {
                     val btnSteve = Button.success("sk:c:${result.textureHash}:${user.id}", "Steve (Clásico) • $linkedMcName")
                     val btnAlex = Button.primary("sk:s:${result.textureHash}:${user.id}", "Alex (Slim) • $linkedMcName")
-                    action.setActionRow(btnSteve, btnAlex)
+                    action.setComponents(ActionRow.of(btnSteve, btnAlex))
                 }
                 action.queue({ msg ->
                     msg.delete().queueAfter(24, TimeUnit.HOURS, null) { /* ignore */ }
@@ -565,6 +650,26 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
         if (HitosDiscordUi.handleButton(event, config)) return
 
         val buttonId = event.componentId
+        if (buttonId == "skin:open_modal") {
+            val upload = AttachmentUpload.create("skin_file")
+                .setRequired(true)
+                .setMinValues(1)
+                .setMaxValues(1)
+                .build()
+            val modal = Modal.create("skin:modal_upload", "Subir archivo de Skin (.png)")
+                .addComponents(
+                    Label.of(
+                        "Archivo PNG de tu skin",
+                        "Envía la foto .png que pondrías normalmente como skin",
+                        upload
+                    )
+                )
+                .build()
+            event.replyModal(modal).queue(null) { err ->
+                DiscordBridgeMod.logger.error("No se pudo abrir el formulario de skin", err)
+            }
+            return
+        }
         if (!buttonId.startsWith("sk:")) return
 
         val parts = buttonId.split(":")
@@ -621,12 +726,14 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
                             Component.literal("§6[Desgraciamon] §a¡Tu skin ha sido actualizada desde Discord!")
                         )
                         hook.editOriginal("¡Listo! Se ha aplicado la skin correctamente a tu personaje **$mcName** en el servidor.").queue(null) { /* ignore */ }
+                        event.message.delete().queue(null) { /* ignore */ }
                     } else {
                         server.commands.performPrefixedCommand(
                             server.createCommandSourceStack(),
                             "skin set web $modelArg $textureUrl $mcName"
                         )
                         hook.editOriginal("¡Listo! Se ha guardado la skin para tu personaje **$mcName**.\nSe verá reflejada automáticamente la próxima vez que entres al servidor.").queue(null) { /* ignore */ }
+                        event.message.delete().queue(null) { /* ignore */ }
                     }
                 } catch (ex: Exception) {
                     DiscordBridgeMod.logger.error("Error al aplicar skin desde botón de Discord", ex)
@@ -641,14 +748,15 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
 
     private fun buildRegionSelectMenu(playerId: UUID, targetDiscordId: String, selectedRegion: String? = null): StringSelectMenu {
         val builder = StringSelectMenu.create("stats_region:$playerId:$targetDiscordId")
-            .setPlaceholder("Seleccionar otra región para ver sus medallas...")
+            .setPlaceholder("Ver medallas de otra región o capturas por tipo...")
+            .addOption("Tipos Pokémon (18 tipos)", "tipos", "Especies distintas capturadas por cada tipo")
             .addOption("Kanto", "kanto", "Medallas de Gimnasio y Liga de Kanto")
             .addOption("Johto", "johto", "Medallas de Gimnasio y Liga de Johto")
             .addOption("Hoenn", "hoenn", "Medallas de Gimnasio y Liga de Hoenn")
             .addOption("Sinnoh", "sinnoh", "Medallas de Gimnasio y Liga de Sinnoh")
         if (!selectedRegion.isNullOrBlank()) {
             val normalized = selectedRegion.lowercase(Locale.ROOT)
-            if (normalized in setOf("kanto", "johto", "hoenn", "sinnoh")) {
+            if (normalized in setOf("tipos", "kanto", "johto", "hoenn", "sinnoh")) {
                 builder.setDefaultValues(listOf(normalized))
             }
         }
@@ -680,7 +788,7 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
                 try {
                     val newEmbed = ProfileService.buildEmbed(server, targetUser, playerId, selectedRegion)
                     val updatedMenu = buildRegionSelectMenu(playerId, targetDiscordUserId, selectedRegion)
-                    hook.editOriginalEmbeds(newEmbed).setActionRow(updatedMenu).queue(null) { ex ->
+                    hook.editOriginalEmbeds(newEmbed).setComponents(ActionRow.of(updatedMenu)).queue(null) { ex: Throwable ->
                         DiscordBridgeMod.logger.error("Error editing stats dropdown response", ex)
                     }
                 } catch (t: Throwable) {
@@ -693,6 +801,55 @@ class DiscordBotListener(private val config: DiscordBridgeConfig) : ListenerAdap
     }
 
     override fun onModalInteraction(event: ModalInteractionEvent) {
+        if (event.modalId == "skin:modal_upload") {
+            handleSkinUploadModal(event)
+            return
+        }
         HitosDiscordUi.handleModal(event, config)
+    }
+
+    private fun handleSkinUploadModal(event: ModalInteractionEvent) {
+        val attachment = event.getValue("skin_file")?.asAttachmentList?.firstOrNull()
+        if (attachment == null || (!attachment.isImage && attachment.fileExtension?.lowercase() != "png")) {
+            event.reply("Debes subir una imagen `.png` válida de tu skin.").setEphemeral(true).queue()
+            return
+        }
+
+        val server = DiscordBridgeRuntime.server
+        if (server == null) {
+            event.reply("El servidor de Minecraft no está disponible en este momento.").setEphemeral(true).queue()
+            return
+        }
+
+        event.deferReply(true).queue({ hook ->
+            server.execute {
+                val data = DiscordLinkData.get(server)
+                val playerId = data.playerForDiscord(event.user.id)
+                if (playerId == null) {
+                    hook.editOriginal(
+                        "Tu cuenta de Minecraft **no está vinculada** con la cuenta de Discord que estás usando ahora mismo.\n" +
+                            "Usa `/discord vincular` dentro del juego y luego `/cuenta vincular` aquí."
+                    ).queue(null) { /* ignore */ }
+                    return@execute
+                }
+
+                attachment.proxy.download().thenCompose { stream ->
+                    val bytes = stream.use { it.readAllBytes() }
+                    SkinConverterService.convertFromBytes(bytes, attachment.fileName)
+                }.whenComplete { result, err ->
+                    if (err != null) {
+                        val errMsg = err.cause?.message ?: err.message ?: "Error desconocido"
+                        hook.editOriginal("No se pudo procesar la skin: $errMsg").queue(null) { /* ignore */ }
+                    } else if (result != null) {
+                        postSkinResult(event.channel, event.user, result)
+                        hook.editOriginal(
+                            "¡Listo! Se envió el embed con tu skin abajo en el canal. Haz clic en **Steve (Clásico)** o **Alex (Slim)** para aplicarla."
+                        ).queue(null) { /* ignore */ }
+                    }
+                }
+            }
+        }, { err ->
+            DiscordBridgeMod.logger.error("Failed to defer skin upload modal", err)
+        })
     }
 }

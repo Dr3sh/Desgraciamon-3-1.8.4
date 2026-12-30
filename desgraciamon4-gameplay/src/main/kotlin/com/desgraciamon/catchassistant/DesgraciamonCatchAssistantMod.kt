@@ -28,7 +28,7 @@ class DesgraciamonCatchAssistantMod : ModInitializer {
             "status.cooldown_done" to "Cooldown completado",
             "status.no_captures" to "Sin capturas registradas",
             "discord.username" to "Desgraciamon 3 Bot",
-            "discord.avatar_url" to "https://raw.githubusercontent.com/Dr3sh/desgraciamon-assets/main/bot/desgraciamon3_pfp.png",
+            "discord.avatar_url" to "https://cdn.discordapp.com/avatars/1558757321507741806/02732a7a8334e866b8df646c2d875039.png",
             "discord.content.shiny" to "{identity} capturó **{species}** (Shiny).",
             "discord.content.normal" to "{identity} capturó **{species}**.",
             "discord.title.shiny" to "✨ {species} (Shiny) capturado",
@@ -46,15 +46,15 @@ class DesgraciamonCatchAssistantMod : ModInitializer {
         }
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             dispatcher.register(
-                Commands.literal("catchassistant")
+                Commands.literal("asistentecaptura")
                     .requires { it.hasPermission(2) }
-                    .then(Commands.literal("reload").executes { ctx ->
+                    .then(Commands.literal("recargar").executes { ctx ->
                         DesgraciamonConfig.load()
                         TextCatalog.reload()
-                        ctx.source.sendSuccess({ Component.literal("§aCatch Assistant recargado (enabled=${DesgraciamonConfig.current.enabled}).") }, false)
+                        ctx.source.sendSuccess({ Component.literal("§aAsistente de Captura recargado (habilitado=${DesgraciamonConfig.current.enabled}).") }, false)
                         1
                     })
-                    .then(Commands.literal("testwebhook").executes { ctx ->
+                    .then(Commands.literal("probar").executes { ctx ->
                         DesgraciamonConfig.load()
                         val server = ctx.source.server
                         val senderName = ctx.source.textName

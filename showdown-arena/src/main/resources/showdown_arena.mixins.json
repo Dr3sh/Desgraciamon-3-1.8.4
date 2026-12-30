@@ -8,7 +8,10 @@
     "PokemonScannerMixin",
     "BattleFormatMixin",
     "ShowdownActionRequestMixin",
-    "CommandsMixin"
+    "CommandsMixin",
+    "PlayerXpSuppressMixin",
+    "PokemonServerDelegateDropMixin",
+    "PokemonEntityShowdownMixin"
   ],
   "client": [
     "BattleConfigureGUIAccessor",

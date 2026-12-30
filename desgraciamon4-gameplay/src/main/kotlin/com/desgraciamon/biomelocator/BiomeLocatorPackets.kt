@@ -21,6 +21,16 @@ object BiomeLocatorPackets {
         val temperature: Float
     )
 
+    data class BiomeCoordRecord(
+        val biomeId: String,
+        val biomeName: String,
+        val x: Int,
+        val y: Int,
+        val z: Int,
+        val dimension: String,
+        val foundAtMs: Long
+    )
+
     data class C2SActionPayload(
         val action: String, // "OPEN", "UNLOCK", "TRACK", "STOP", "GET_SPAWNS", "SEARCH_POKEMON"
         val biomeId: String
@@ -46,7 +56,8 @@ object BiomeLocatorPackets {
         val biomes: List<BiomeEntryData>,
         val activeTrackedBiome: String?,
         val currentTierGoal: Int = 5,
-        val tierProgress: Int = 0
+        val tierProgress: Int = 0,
+        val coordinateHistory: List<BiomeCoordRecord> = emptyList()
     ) : CustomPacketPayload {
         companion object {
             val TYPE = CustomPacketPayload.Type<S2CSyncPayload>(S2C_SYNC_ID)
@@ -76,6 +87,17 @@ object BiomeLocatorPackets {
                     }
                     buf.writeInt(payload.currentTierGoal)
                     buf.writeInt(payload.tierProgress)
+
+                    buf.writeInt(payload.coordinateHistory.size)
+                    payload.coordinateHistory.forEach { rec ->
+                        buf.writeUtf(rec.biomeId)
+                        buf.writeUtf(rec.biomeName)
+                        buf.writeInt(rec.x)
+                        buf.writeInt(rec.y)
+                        buf.writeInt(rec.z)
+                        buf.writeUtf(rec.dimension)
+                        buf.writeLong(rec.foundAtMs)
+                    }
                 },
                 { buf ->
                     val discovered = buf.readInt()
@@ -103,7 +125,20 @@ object BiomeLocatorPackets {
                     val tierGoal = buf.readInt()
                     val tierProg = buf.readInt()
 
-                    S2CSyncPayload(discovered, tokens, unlocked, visited, biomes, activeTracked, tierGoal, tierProg)
+                    val historySize = buf.readInt()
+                    val history = (0 until historySize).map {
+                        BiomeCoordRecord(
+                            biomeId = buf.readUtf(),
+                            biomeName = buf.readUtf(),
+                            x = buf.readInt(),
+                            y = buf.readInt(),
+                            z = buf.readInt(),
+                            dimension = buf.readUtf(),
+                            foundAtMs = buf.readLong()
+                        )
+                    }
+
+                    S2CSyncPayload(discovered, tokens, unlocked, visited, biomes, activeTracked, tierGoal, tierProg, history)
                 }
             )
         }
@@ -206,7 +241,9 @@ object BiomeLocatorPackets {
         val biomeName: String,
         val targetX: Int,
         val targetZ: Int,
-        val status: String // "SEARCHING", "FOUND", "NOT_FOUND", "STOPPED", "REACHED"
+        val status: String, // "SEARCHING", "FOUND", "NOT_FOUND", "STOPPED", "REACHED"
+        val targetY: Int = 64,
+        val dimension: String = "overworld"
     ) : CustomPacketPayload {
         companion object {
             val TYPE = CustomPacketPayload.Type<S2CNavPayload>(S2C_NAV_ID)
@@ -217,6 +254,8 @@ object BiomeLocatorPackets {
                     buf.writeInt(payload.targetX)
                     buf.writeInt(payload.targetZ)
                     buf.writeUtf(payload.status)
+                    buf.writeInt(payload.targetY)
+                    buf.writeUtf(payload.dimension)
                 },
                 { buf ->
                     S2CNavPayload(
@@ -224,7 +263,9 @@ object BiomeLocatorPackets {
                         biomeName = buf.readUtf(),
                         targetX = buf.readInt(),
                         targetZ = buf.readInt(),
-                        status = buf.readUtf()
+                        status = buf.readUtf(),
+                        targetY = buf.readInt(),
+                        dimension = buf.readUtf()
                     )
                 }
             )

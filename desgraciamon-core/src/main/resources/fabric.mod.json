@@ -6,6 +6,9 @@
   "description": "Módulo universal de Desgraciamon: Prism Text, Badges, Anuncios, Bienvenidas, Animaciones de Pantalla, Restricciones de Ítems, Economía y Subastas In-World.",
   "environment": "*",
   "entrypoints": {
+    "preLaunch": [
+      "com.desgraciamon.network.WaterFramesNetworkFixPreLaunch"
+    ],
     "main": [
       "com.desgraciamon.badges.BadgesMod",
       "com.desgraciamon.announcements.AnnouncementsMod",
@@ -17,7 +20,8 @@
       "com.desgraciamon.auctions.AuctionMod",
       "com.desgraciamon.training.TrainingMod",
       "com.desgraciamon.serverassets.ServerAssetsMod",
-      "com.desgraciamon.items.DesgraciamonItemsMod"
+      "com.desgraciamon.items.DesgraciamonItemsMod",
+      "com.desgraciamon.events.TimedEventsMod"
     ],
     "client": [
       "com.desgraciamon.prismtext.PrismTextClient",
@@ -29,7 +33,8 @@
       "com.desgraciamon.itemrestrictions.ItemRestrictionsClient",
       "com.desgraciamon.economy.EconomyClient",
       "com.desgraciamon.auctions.AuctionClient",
-      "com.desgraciamon.serverassets.ServerAssetsClient"
+      "com.desgraciamon.serverassets.ServerAssetsClient",
+      "com.desgraciamon.events.TimedEventsClient"
     ]
   },
   "mixins": [
@@ -42,7 +47,9 @@
     "desgraciamon_core.economy.mixins.json",
     "desgraciamon_core.auctions.mixins.json",
     "desgraciamon_core.serverassets.mixins.json",
-    "desgraciamon_core.announcements.mixins.json"
+    "desgraciamon_core.announcements.mixins.json",
+    "desgraciamon_core.afk.mixins.json",
+    "desgraciamon_core.network.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.16.0",

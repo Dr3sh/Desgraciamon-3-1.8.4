@@ -152,27 +152,11 @@ class MirrorWorldMod : ModInitializer {
 
     private fun registerCommands(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
-            Commands.literal("recuerdos").executes { ctx ->
-                teleportToRecuerdosDimension(ctx.source.playerOrException)
-                1
-            }
-        )
-        dispatcher.register(
-            Commands.literal("dimension_recuerdos").executes { ctx ->
-                teleportToRecuerdosDimension(ctx.source.playerOrException)
-                1
-            }
-        )
-        dispatcher.register(
             Commands.literal("espejo")
                 .executes { ctx ->
                     enterOwnMirror(ctx.source.playerOrException)
                     1
                 }
-                .then(Commands.literal("entrar").executes { ctx ->
-                    enterOwnMirror(ctx.source.playerOrException)
-                    1
-                })
                 .then(Commands.literal("salir").executes { ctx ->
                     val player = ctx.source.playerOrException
                     exitMirror(player)

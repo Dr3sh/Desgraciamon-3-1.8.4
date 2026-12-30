@@ -36,7 +36,7 @@ object LegendaryLimitsService {
         val cfg = LegendaryLimitsConfig.current
         val speciesId = LegendaryLimitsConfig.normalizeSpeciesId(rawSpeciesId)
         val species = speciesHint ?: resolveSpecies(speciesId)
-        val displayName = species?.name ?: speciesId
+        val displayName = species?.name ?: speciesId.substringAfter(':').replaceFirstChar { it.uppercase() }
 
         if (!cfg.enabled || speciesId.isEmpty()) {
             return LimitStatus(
@@ -69,8 +69,10 @@ object LegendaryLimitsService {
             }
 
             val baseLimit = (explicitLimit ?: cfg.cosmogGroupBaseLimit).coerceAtLeast(0)
-            val solgaleoCount = data.countSpecies("cobblemon:solgaleo")
-            val lunalaCount = data.countSpecies("cobblemon:lunala")
+            val solgaleoEntries = data.entriesForEffectiveSolgaleo()
+            val lunalaEntries = data.entriesForEffectiveLunala()
+            val solgaleoCount = solgaleoEntries.size
+            val lunalaCount = lunalaEntries.size
             val reduction = if (cfg.cosmogReducedBySolgaleoLunala) {
                 solgaleoCount + lunalaCount
             } else {
@@ -93,7 +95,42 @@ object LegendaryLimitsService {
                 effectiveLimit = effectiveLimit,
                 baseLimit = baseLimit,
                 owners = owners,
-                note = "Grupo Cosmog/Cosmoem (base $baseLimit, -$reduction por Solgaleo:$solgaleoCount / Lunala:$lunalaCount)"
+                note = "Grupo Cosmog/Cosmoem (base $baseLimit, -$reduction por Solgaleo/Dusk:$solgaleoCount / Lunala/Dawn:$lunalaCount)"
+            )
+        }
+
+        if (speciesId == "cobblemon:solgaleo" || speciesId == "cobblemon:lunala") {
+            if (explicitLimit != null && explicitLimit < 0) {
+                return LimitStatus(
+                    speciesId = speciesId,
+                    displayName = displayName,
+                    tracked = false,
+                    currentCount = 0,
+                    effectiveLimit = Int.MAX_VALUE,
+                    baseLimit = explicitLimit,
+                    owners = emptyList(),
+                    note = "Exento por configuración explícita ($explicitLimit)"
+                )
+            }
+
+            val limit = (explicitLimit ?: cfg.defaultLegendaryLimit).coerceAtLeast(0)
+            val matched = if (speciesId == "cobblemon:solgaleo") {
+                data.entriesForEffectiveSolgaleo()
+            } else {
+                data.entriesForEffectiveLunala()
+            }
+            val fusedCount = matched.count { it.speciesId == "cobblemon:necrozma" }
+            val owners = matched.map { it.ownerName }.filter { it.isNotBlank() }.distinct()
+            val fusionLabel = if (fusedCount > 0) " (incluye $fusedCount fusionado con Necrozma)" else ""
+            return LimitStatus(
+                speciesId = speciesId,
+                displayName = displayName,
+                tracked = true,
+                currentCount = matched.size,
+                effectiveLimit = limit,
+                baseLimit = limit,
+                owners = owners,
+                note = "Límite efectivo de $displayName ($limit)$fusionLabel"
             )
         }
 

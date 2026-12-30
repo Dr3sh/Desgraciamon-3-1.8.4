@@ -121,7 +121,10 @@ data class AnimationPlayInstantPayload(
     val animationName: String,
     val fitMode: String = "contain",
     val scale: Float = 1.0f,
-    val streamUrl: String = ""
+    val streamUrl: String = "",
+    val startServerMs: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val syncKey: String = ""
 ) : CustomPacketPayload {
     override fun type() = TYPE
 
@@ -135,13 +138,19 @@ data class AnimationPlayInstantPayload(
                 buffer.writeUtf(payload.fitMode, 32)
                 buffer.writeFloat(payload.scale)
                 buffer.writeUtf(payload.streamUrl, 2048)
+                buffer.writeLong(payload.startServerMs)
+                buffer.writeLong(payload.serverNowMs)
+                buffer.writeUtf(payload.syncKey, 128)
             },
             { buffer ->
                 AnimationPlayInstantPayload(
                     buffer.readUtf(64),
                     buffer.readUtf(32),
                     buffer.readFloat(),
-                    buffer.readUtf(2048)
+                    buffer.readUtf(2048),
+                    buffer.readLong(),
+                    buffer.readLong(),
+                    buffer.readUtf(128)
                 )
             }
         )
@@ -168,8 +177,45 @@ data class AnimationClearCachePayload(
     }
 }
 
+data class AnimationPreparePayload(
+    val syncId: UUID,
+    val animationName: String,
+    val fitMode: String = "rellenar",
+    val scale: Float = 1.0f,
+    val streamUrl: String = ""
+) : CustomPacketPayload {
+    override fun type() = TYPE
+
+    companion object {
+        val TYPE = CustomPacketPayload.Type<AnimationPreparePayload>(
+            ResourceLocation.fromNamespaceAndPath(ScreenAnimationsMod.MOD_ID, "animation_prepare")
+        )
+        val CODEC: StreamCodec<RegistryFriendlyByteBuf, AnimationPreparePayload> = StreamCodec.of(
+            { buffer, payload ->
+                buffer.writeUUID(payload.syncId)
+                buffer.writeUtf(payload.animationName, 64)
+                buffer.writeUtf(payload.fitMode, 32)
+                buffer.writeFloat(payload.scale)
+                buffer.writeUtf(payload.streamUrl, 2048)
+            },
+            { buffer ->
+                AnimationPreparePayload(
+                    buffer.readUUID(),
+                    buffer.readUtf(64),
+                    buffer.readUtf(32),
+                    buffer.readFloat(),
+                    buffer.readUtf(2048)
+                )
+            }
+        )
+    }
+}
+
 data class AnimationPlayTriggerPayload(
-    val transferId: UUID
+    val transferId: UUID,
+    val startServerMs: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val syncKey: String = ""
 ) : CustomPacketPayload {
     override fun type() = TYPE
 
@@ -180,9 +226,51 @@ data class AnimationPlayTriggerPayload(
         val CODEC: StreamCodec<RegistryFriendlyByteBuf, AnimationPlayTriggerPayload> = StreamCodec.of(
             { buffer, payload ->
                 buffer.writeUUID(payload.transferId)
+                buffer.writeLong(payload.startServerMs)
+                buffer.writeLong(payload.serverNowMs)
+                buffer.writeUtf(payload.syncKey, 128)
             },
             { buffer ->
-                AnimationPlayTriggerPayload(buffer.readUUID())
+                AnimationPlayTriggerPayload(
+                    buffer.readUUID(),
+                    buffer.readLong(),
+                    buffer.readLong(),
+                    buffer.readUtf(128)
+                )
+            }
+        )
+    }
+}
+
+data class AnimationReloadConfigPayload(
+    val animationName: String = "",
+    val fps: Int = 30,
+    val scale: Float = 1.0f,
+    val fitMode: String = "rellenar",
+    val soundsJson: String = ""
+) : CustomPacketPayload {
+    override fun type() = TYPE
+
+    companion object {
+        val TYPE = CustomPacketPayload.Type<AnimationReloadConfigPayload>(
+            ResourceLocation.fromNamespaceAndPath(ScreenAnimationsMod.MOD_ID, "animation_reload_config")
+        )
+        val CODEC: StreamCodec<RegistryFriendlyByteBuf, AnimationReloadConfigPayload> = StreamCodec.of(
+            { buffer, payload ->
+                buffer.writeUtf(payload.animationName, 64)
+                buffer.writeVarInt(payload.fps)
+                buffer.writeFloat(payload.scale)
+                buffer.writeUtf(payload.fitMode, 32)
+                buffer.writeUtf(payload.soundsJson, 32767)
+            },
+            { buffer ->
+                AnimationReloadConfigPayload(
+                    buffer.readUtf(64),
+                    buffer.readVarInt(),
+                    buffer.readFloat(),
+                    buffer.readUtf(32),
+                    buffer.readUtf(32767)
+                )
             }
         )
     }

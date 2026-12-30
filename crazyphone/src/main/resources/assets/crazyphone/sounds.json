@@ -1,0 +1,26 @@
+{
+  "ringback_tone": {
+    "category": "record",
+    "sounds": [
+      "crazyphone:ringback-tone"
+    ]
+  },
+  "ringtone": {
+    "category": "record",
+    "sounds": [
+      "crazyphone:ringtone"
+    ]
+  },
+  "phone_vibrating": {
+    "category": "record",
+    "sounds": [
+      "crazyphone:phone-vibrating"
+    ]
+  },
+  "take_picture": {
+    "category": "player",
+    "sounds": [
+      "crazyphone:take-picture"
+    ]
+  }
+}

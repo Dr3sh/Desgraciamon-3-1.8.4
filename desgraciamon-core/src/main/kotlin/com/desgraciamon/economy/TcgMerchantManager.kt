@@ -46,7 +46,20 @@ data class TcgVendorConfig(
     var featuredCardPriceLegendaryShiny: Long = 40500L,
     var featuredCardPriceMythicShiny: Long = 72000L,
     var featuredCardShinyMultiplier: Double = 1.5,
-    var packPrices: MutableMap<String, Long> = LinkedHashMap()
+    var packPrices: MutableMap<String, Long> = LinkedHashMap(),
+    var accessoryPrices: MutableMap<String, Long> = linkedMapOf(
+        "cobblemon-cards:card_dex" to 1500L,
+        "cobblemon-cards:leather_binder" to 1200L,
+        "cobblemon-cards:iron_binder" to 2500L,
+        "cobblemon-cards:gold_binder" to 4500L,
+        "cobblemon-cards:diamond_binder" to 8000L,
+        "cobblemon-cards:netherite_binder" to 15000L,
+        "cobblemon-cards:grading_station" to 6000L,
+        "cobblemon-cards:card_recycler" to 5000L,
+        "cobblemon-cards:mini_holo_projector" to 2500L,
+        "cobblemon-cards:holo_projector" to 4500L,
+        "cobblemon-cards:advanced_holo_projector" to 9000L
+    )
 )
 
 data class TcgVendorState(
@@ -239,18 +252,24 @@ object TcgMerchantManager {
         if (server != null) {
             applyShopToLoadedVendors(server, force = true)
             if (broadcast) {
-                val packsText = state.selectedPackIds.joinToString(", ") { prettyPackName(it) }
+                val packsText = if (state.selectedPackIds.isEmpty()) {
+                    TextCatalog.string("tcg.none_pack")
+                } else {
+                    state.selectedPackIds.joinToString(", ") { prettyPackName(it) }
+                }
                 val cardText = if (state.featuredCardSummary.isNotBlank()) {
                     state.featuredCardSummary
                 } else {
-                    "Ninguna"
+                    TextCatalog.string("tcg.none_card")
                 }
                 val nextFormatted = formatTimestampVet(getNextRotationMs())
-                val msg = Component.literal(
-                    "§6§l[${config.vendorName}] §a¡Stock rotado y repuesto!\n" +
-                    "§7Sobres disponibles: §e$packsText\n" +
-                    "§7Carta destacada: §d$cardText §7(§e${state.featuredCardPrice}$§7)\n" +
-                    "§8Próxima rotación: §e$nextFormatted"
+                val msg = TextCatalog.component(
+                    "tcg.rotation_broadcast",
+                    "vendor" to config.vendorName,
+                    "packs" to packsText,
+                    "card" to cardText,
+                    "price" to state.featuredCardPrice,
+                    "next_rotation" to nextFormatted
                 )
                 for (player in server.playerList.players) {
                     player.sendSystemMessage(msg)
@@ -403,12 +422,23 @@ object TcgMerchantManager {
                 }
             }
 
+            val accessoryOffers = ArrayList<Any>()
+            for ((itemId, price) in config.accessoryPrices) {
+                if (price <= 0L) continue
+                val rl = ResourceLocation.tryParse(itemId) ?: continue
+                val item = BuiltInRegistries.ITEM.getOptional(rl).orElse(null) ?: continue
+                accessoryOffers.add(offerCtor.newInstance(ItemStack(item), BigInteger.valueOf(price), -1))
+            }
+
             val categories = ArrayList<Any>()
             if (packOffers.isNotEmpty()) {
                 categories.add(categoryCtor.newInstance("Sobres TCG", packOffers))
             }
             if (cardOffers.isNotEmpty()) {
                 categories.add(categoryCtor.newInstance("Carta Destacada", cardOffers))
+            }
+            if (accessoryOffers.isNotEmpty()) {
+                categories.add(categoryCtor.newInstance("Accesorios", accessoryOffers))
             }
 
             shopCtor.newInstance(categories)
